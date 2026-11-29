@@ -81,8 +81,8 @@ use shakmaty::{Board, Position, Role};
 ///
 /// # Names that aren't UTF-8
 ///
-/// Older versions of SCID store the player, event, site, and round names of
-/// a Latin-1 or Windows-1252 PGN file as they are, so a name file can hold
+/// A program can store the player, event, site, and round names of a
+/// Latin-1 or Windows-1252 PGN file as they are, so a name file can hold
 /// names that aren't valid UTF-8. When the name file is read, the bytes of
 /// such a name that aren't valid UTF-8 are read as Windows-1252, and
 /// [`converted_names`](Self::converted_names) lists the name. Games read
@@ -1366,9 +1366,9 @@ impl Database {
     /// tree cache file (`.stc`), whose game numbers would be out of date, is
     /// deleted.
     ///
-    /// Any unwritten changes are written first, as [`flush`](Self::flush)
-    /// writes them. The new files are written in a temporary directory
-    /// beside the database, and they replace the database's files only once
+    /// Any unwritten changes are included in the compacted files. The new
+    /// files are written in a temporary directory beside the database,
+    /// and they replace the database's files only once
     /// they are complete, with the same permissions. No other program should
     /// have the database open while it is compacted.
     ///
@@ -1378,14 +1378,18 @@ impl Database {
     /// [`open_read_only`](Self::open_read_only), [`Error::Game`] for the
     /// first game that isn't deleted whose record can't be read from the
     /// game file or, when names are merged, that refers to a name the name
-    /// file doesn't have, and [`Error::Io`] if a file can't be written or
-    /// replaced.
-    /// After an error, the database's files are as they were after the
-    /// unwritten changes were written, or before them if those couldn't be
-    /// written, unless a file that was moved aside couldn't be put back; it
-    /// is then left in the temporary directory. The `Database` can still be
-    /// used, except that if the new game file can't be opened, reading or
-    /// adding a game returns [`Error::FileNotOpen`]; open the database again.
+    /// file doesn't have, [`Error::NameFrequencyOverflow`] if the retained
+    /// games use a name more than 16,777,215 times, and [`Error::Io`] if a file
+    /// can't be written or replaced, or the name or index file is read-only
+    /// or a symbolic link.
+    /// If staging or replacement fails, the original index and name files
+    /// are unchanged, unless a file that was moved aside couldn't be put
+    /// back; it is then left in the temporary directory. Pending changes are
+    /// kept for a retry or [`discard`](Self::discard). Their records may
+    /// already be in the game file as unused bytes, as with [`flush`](Self::flush).
+    /// If replacement succeeds but reopening the game file fails, the
+    /// compacted files are saved, but reading or adding a game returns
+    /// [`Error::FileNotOpen`]; open the database again.
     ///
     /// # Examples
     ///
@@ -1409,10 +1413,11 @@ impl Database {
     /// ```
     pub fn compact_games(&mut self) -> Result<()> {
         self.check_writable()?;
-        self.flush()?;
+        check_replaceable(&self.path)?;
 
         // Only retained games determine the compacted frequencies. Merging
-        // the old counts first could reject a result that fits after deletion.
+        // or flushing the old counts first could reject a result that fits
+        // after pending deletions.
         let mut namebase = self.nfile.namebase().clone();
         namebase.clear_frequencies();
         let new_ids = match namebase.merged()? {
@@ -1459,6 +1464,9 @@ impl Database {
             self.index = index;
             self.index.mark_written();
             *self.nfile.namebase_mut() = namebase;
+            self.frequencies_counted = true;
+            self.modified = false;
+            self.tree_cache_stale = false;
         }
         let reopened = GFile::open_file(&self.path, FileMode::Both).map(|gfile| self.gfile = gfile);
         replaced.and(reopened)?;
@@ -1614,8 +1622,8 @@ impl Database {
 
     /// Returns the kind and text of each name that wasn't valid UTF-8 in
     /// the name file and was read as Windows-1252, in the order the file
-    /// stores them. Older versions of SCID store the bytes of a Latin-1 or
-    /// Windows-1252 PGN file unchanged, so their name files can hold such
+    /// stores them. A program can store the bytes of a Latin-1 or
+    /// Windows-1252 PGN file unchanged, so a name file can hold such
     /// names.
     ///
     /// The list is empty once the database has written the names as UTF-8,
@@ -1937,6 +1945,7 @@ mod tests {
                 fs::write(path.with_extension("stc"), "cache").unwrap();
                 let before = ["sg4", "si4", "sn4", "stc"]
                     .map(|ext| fs::read(path.with_extension(ext)).unwrap());
+                let game_size = db.gfile.file_size();
                 // Model an already counted database at capacity, without a
                 // multi-million-game fixture. The first-write recount has run.
                 let nb = db.nfile.namebase_mut();
@@ -1962,6 +1971,11 @@ mod tests {
                     matches!(result, Err(Error::NameFrequencyOverflow { name_type }) if name_type == kind)
                 );
                 assert_eq!(db.num_games(), 2);
+                assert_eq!(
+                    db.gfile.file_size(),
+                    game_size,
+                    "no buffered record was added"
+                );
                 assert_eq!(db.get_game(1).unwrap().white, "B");
                 let mut names_after = Vec::new();
                 db.nfile.namebase().write_sn4(&mut names_after).unwrap();
@@ -2040,20 +2054,78 @@ mod tests {
     #[test]
     fn test_compaction_counts_retained_games_before_merging_frequencies() {
         use crate::namebase::MAX_FREQUENCY;
+        for pending_deletion in [false, true] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let path = copy_of(temp.path(), "mixed");
+            let mut db = Database::open(&path).unwrap();
+            db.ensure_frequencies().unwrap();
+            let mut before = all_pgn(&mut db);
+            // This state is also possible with a valid on-disk database whose
+            // separate encoded aliases each fit but whose combined count does not.
+            let nb = db.nfile.namebase_mut();
+            let id = nb.find_name(NameType::Player, "Müller, Hans").unwrap();
+            nb.set_frequency(NameType::Player, id, MAX_FREQUENCY + 1);
+            if pending_deletion {
+                db.delete_game(0).unwrap();
+                before.remove(0);
+            }
+            db.compact_games().unwrap();
+            assert_eq!(all_pgn(&mut db), before);
+            assert_eq!(
+                frequency(&db, NameType::Player, "Müller, Hans"),
+                3 - u32::from(pending_deletion)
+            );
+            db.close().unwrap();
+            let mut read = Database::open(&path).unwrap();
+            assert_eq!(all_pgn(&mut read), before);
+        }
+    }
+
+    #[test]
+    fn test_alias_recount_rejects_overflow_before_adding_a_record() {
+        use crate::namebase::MAX_FREQUENCY;
         let temp = tempfile::TempDir::new().unwrap();
         let path = copy_of(temp.path(), "mixed");
         let mut db = Database::open(&path).unwrap();
-        db.ensure_frequencies().unwrap();
         let before = all_pgn(&mut db);
-        // This state is also possible with a valid on-disk database whose
-        // separate encoded aliases each fit but whose combined count does not.
+        let game_size = db.gfile.file_size();
         let nb = db.nfile.namebase_mut();
-        let id = nb.find_name(NameType::Player, "Müller, Hans").unwrap();
-        nb.set_frequency(NameType::Player, id, MAX_FREQUENCY + 1);
-        db.compact_games().unwrap();
+        let ids: Vec<_> = nb
+            .get_all_names(NameType::Player)
+            .into_iter()
+            .filter_map(|(id, name, _)| (name == "Müller, Hans").then_some(id))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        // Stream references to both stored spellings through the real recount
+        // without allocating a multi-million-entry index.
+        nb.recount(
+            ids.iter()
+                .copied()
+                .cycle()
+                .take(MAX_FREQUENCY as usize)
+                .map(|id| (NameType::Player, id)),
+        )
+        .unwrap();
+        db.frequencies_counted = true;
+        assert_eq!(
+            frequency(&db, NameType::Player, "Müller, Hans"),
+            MAX_FREQUENCY
+        );
+
+        assert!(matches!(
+            db.add_game(&game("Müller, Hans", "new round")),
+            Err(Error::NameFrequencyOverflow {
+                name_type: NameType::Player
+            })
+        ));
+        assert_eq!(db.gfile.file_size(), game_size);
         assert_eq!(all_pgn(&mut db), before);
-        assert_eq!(frequency(&db, NameType::Player, "Müller, Hans"), 3);
-        db.close().unwrap();
+        assert!(db
+            .nfile
+            .namebase()
+            .find_name(NameType::Round, "new round")
+            .is_none());
+        db.discard().unwrap();
     }
 
     /// A new file that fails once `left` bytes have been written to it.

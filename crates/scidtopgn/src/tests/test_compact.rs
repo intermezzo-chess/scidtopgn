@@ -198,6 +198,12 @@ fn test_compact_games_removes_replaced_records_and_writes_pending_changes() {
     assert_eq!(all_pgn(&mut db), before);
     assert_eq!(game_size(&path), record_bytes(&db));
     assert_frequencies_counted(&db);
+    // Compaction has committed the update, so a later flush must not
+    // invalidate a cache built from the compacted database.
+    let cache = path.with_extension("stc");
+    std::fs::write(&cache, "new cache").unwrap();
+    db.flush().unwrap();
+    assert!(cache.exists());
     db.discard().unwrap();
 
     let mut db = Database::open(&path).unwrap();
@@ -399,6 +405,36 @@ fn test_compact_games_stops_at_a_record_it_cant_read() {
     db.compact_games().unwrap();
     assert_eq!(db.num_games(), 3);
     drop(db);
+    assert_eq!(Database::open(&path).unwrap().num_games(), 3);
+}
+
+#[test]
+fn test_failed_compaction_keeps_pending_deletions_for_retry() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = copy_of(temp.path(), "five");
+    let end = game_size(&path) as u32;
+    change_index(&path, |index| {
+        index.get_entry_mut(2).unwrap().set_offset(end);
+    });
+    let before = database_bytes(&path);
+    let cache = path.with_extension("stc");
+    std::fs::write(&cache, "cache").unwrap();
+
+    let mut db = Database::open(&path).unwrap();
+    db.delete_game(0).unwrap();
+    assert!(matches!(
+        db.compact_games(),
+        Err(Error::Game { number: 3, .. })
+    ));
+    assert_eq!(database_bytes(&path), before);
+    assert_eq!(std::fs::read_to_string(&cache).unwrap(), "cache");
+    assert!(db.get_entry(0).unwrap().get_delete_flag());
+
+    db.delete_game(2).unwrap();
+    db.compact_games().unwrap();
+    assert_eq!(db.num_games(), 3);
+    assert_frequencies_counted(&db);
+    db.discard().unwrap();
     assert_eq!(Database::open(&path).unwrap().num_games(), 3);
 }
 

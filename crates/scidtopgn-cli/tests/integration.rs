@@ -301,7 +301,7 @@ fn test_cli_pgn_roundtrip() {
     assert_eq!(reread.to_pgn(), source.to_pgn());
 }
 
-// The layout of a .si4 index file, as SCID_DATABASE_FORMAT.md describes
+// The layout of a .si4 index file, as docs/SI4_FORMAT.md describes
 // it. Numbers are big-endian.
 const INDEX_HEADER_SIZE: usize = 182;
 const INDEX_ENTRY_SIZE: usize = 47;
@@ -3249,5 +3249,106 @@ fn test_cli_append_recounts_a_stale_frequency_at_the_limit() {
     assert_eq!(
         db.get_game(0).unwrap().to_pgn(),
         db.get_game(1).unwrap().to_pgn()
+    );
+}
+
+#[test]
+fn test_cli_frequency_overflow_discards_the_batch_after_records_reach_disk() {
+    use std::hash::{DefaultHasher, Hasher};
+    use std::io::{Read, Write};
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let input = temp.path().join("input.pgn");
+    let game = "[White \"A\"]\n[Black \"A\"]\n\n1. e4 *\n\n";
+    let mut db = scidtopgn::Database::create(&path).unwrap();
+    db.add_game(&scidtopgn::parse_single_game(game).unwrap())
+        .unwrap();
+    db.close().unwrap();
+
+    // Repeat one valid index entry, sharing its game record. The real recount
+    // sees 16,777,214 uses of A without a huge PGN or game file.
+    let count = 8_388_607u32;
+    let mut index = std::fs::read(path.with_extension("si4")).unwrap();
+    index[14..17].copy_from_slice(&count.to_be_bytes()[1..]);
+    let entry = &index[INDEX_HEADER_SIZE..];
+    let chunk = entry.repeat(4096);
+    let mut file = std::fs::File::create(path.with_extension("si4")).unwrap();
+    file.write_all(&index[..INDEX_HEADER_SIZE]).unwrap();
+    for _ in 0..count / 4096 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.write_all(&chunk[..count as usize % 4096 * INDEX_ENTRY_SIZE])
+        .unwrap();
+    drop(file);
+    std::fs::write(path.with_extension("stc"), "cache").unwrap();
+
+    // Stream checksums so the test doesn't also hold the large index in memory.
+    let fingerprints = || {
+        ["si4", "sn4", "sg4", "stc"].map(|ext| {
+            let mut file = std::fs::File::open(path.with_extension(ext)).unwrap();
+            let size = file.metadata().unwrap().len();
+            let mut hash = DefaultHasher::new();
+            let mut buffer = [0; 65536];
+            loop {
+                let read = file.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                hash.write(&buffer[..read]);
+            }
+            (size, hash.finish())
+        })
+    };
+    let before = fingerprints();
+    let accepted = format!(
+        "[White \"B\"]\n[Black \"C\"]\n\n1. d4 {{{}}} *\n\n",
+        "x".repeat(10_000)
+    )
+    .repeat(20);
+    std::fs::write(&input, format!("{accepted}{game}")).unwrap();
+    for policy in ["skip", "abort"] {
+        let result = cli()
+            .arg("import")
+            .arg(&input)
+            .arg("-o")
+            .arg(&path)
+            .args(["--on-error", policy])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{policy}: {stderr}");
+        assert!(stderr.contains("PGN game 21"), "{policy}: {stderr}");
+        assert!(
+            stderr.contains("frequency exceeds 16,777,215"),
+            "{policy}: {stderr}"
+        );
+        assert_eq!(
+            fingerprints(),
+            before,
+            "{policy}: the whole batch is discarded"
+        );
+    }
+    // The accepted prefix really produces more than one 128 KiB game-file
+    // block, so the failing imports must roll back records already on disk.
+    let control = temp.path().join("control");
+    std::fs::write(&input, accepted).unwrap();
+    let result = cli()
+        .arg("import")
+        .arg(&input)
+        .arg("-o")
+        .arg(&control)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        std::fs::metadata(control.with_extension("sg4"))
+            .unwrap()
+            .len()
+            > 131_072
     );
 }
