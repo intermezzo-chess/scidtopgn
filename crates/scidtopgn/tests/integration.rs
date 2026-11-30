@@ -338,12 +338,12 @@ fn test_library_game_with_nul_in_a_comment_is_stored_truncated() {
     e4.comment = Some("a\0b".to_string());
     let temp = TempDir::new().expect("Failed to create temp dir");
     let mut db =
-        scidtopgn::Database::create(&temp.path().join("db")).expect("Failed to create database");
+        scidtopgn::Database::create(temp.path().join("db")).expect("Failed to create database");
     db.add_game(&game).expect("Failed to add game");
     db.flush().expect("Failed to flush");
     drop(db);
     let mut db =
-        scidtopgn::Database::open(&temp.path().join("db")).expect("Failed to reopen the database");
+        scidtopgn::Database::open(temp.path().join("db")).expect("Failed to reopen the database");
     let game = db.get_game(0).expect("Failed to get game");
     let comments: Vec<(&str, &str)> = game
         .moves

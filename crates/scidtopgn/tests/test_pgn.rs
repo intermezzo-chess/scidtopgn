@@ -85,6 +85,18 @@ fn test_nul_in_a_move_comment_ends_the_comment() {
 }
 
 #[test]
+fn test_nul_in_a_multiline_comment_reports_the_line_with_the_nul() {
+    // Issue #161: the warning names the line the NUL is on, not the line
+    // the comment ends on, so the damaged input can be found.
+    let pgn = "[Event \"E\"]\n\n1. e4 {a\0b\nmore\n} e5 {c} *\n";
+    let game = parse_single_game(pgn).expect("Failed to parse PGN");
+    assert_eq!(node(&game, "e4").comment.as_deref(), Some("a"));
+    assert_eq!(node(&game, "e5").comment.as_deref(), Some("c"));
+    assert_eq!(warning_kinds(&game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(&game), [3]);
+}
+
+#[test]
 fn test_nul_in_a_variation_comment_ends_the_comment() {
     let game = parse_movetext("1. e4 e5 (1... c5 {a\0b}) 2. Nf3 {c} *");
     assert_eq!(node(&game, "c5").comment.as_deref(), Some("a"));
@@ -112,6 +124,21 @@ fn test_nul_in_text_before_a_game_ends_the_comment() {
     let start = game.first_move.expect("a first move");
     assert_eq!(game.moves[start].comment.as_deref(), Some("Notes"));
     assert_eq!(warning_kinds(game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(game), [1]);
+}
+
+#[test]
+fn test_nul_in_text_before_a_game_reports_the_line_with_the_nul() {
+    // Issue #161: the warning names the line the NUL is on, not the
+    // first tag's line, so the damaged input can be found.
+    let pgn = "Notes\0more\nline two\n[Event \"E\"]\n\n1. e4 *\n";
+    let games = parse_pgn(pgn).expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("Notes"));
+    assert_eq!(warning_kinds(game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(game), [1]);
 }
 
 #[test]
@@ -262,6 +289,10 @@ fn sans(game: &Game) -> Vec<String> {
 
 fn warning_kinds(game: &Game) -> Vec<PgnWarningKind> {
     game.warnings.iter().map(|w| w.kind.clone()).collect()
+}
+
+fn warning_lines(game: &Game) -> Vec<u32> {
+    game.warnings.iter().map(|w| w.line).collect()
 }
 
 fn parse_sans(movetext: &str) -> Vec<String> {
@@ -961,7 +992,7 @@ fn test_comments_before_the_first_move() {
     assert_eq!(variation_comment(&game, "e4"), Some("Or"));
     assert_eq!(node(&game, "d4").comment, None);
 
-    // Like SCID, a comment between tags is ignored.
+    // Unlike SCID, a brace comment between tags is ignored.
     let game =
         parse_single_game("[Event \"x\"]\n{between}\n[Site \"y\"]\n\n{Intro} 1. e4 *\n").unwrap();
     assert_eq!(game.site, "y");
@@ -1130,7 +1161,7 @@ fn test_pre_game_text_whitespace() {
 
 #[test]
 fn test_pre_game_text_comes_before_the_first_comment() {
-    // Like SCID, a comment between tags is ignored, but the text is kept.
+    // Unlike SCID, a brace comment between tags is ignored. The text is kept.
     let pgn = "Notes\n\n[Event \"x\"]\n{between}\n[Site \"y\"]\n\n{Intro} 1. e4 *\n";
     assert_eq!(first_comments(pgn), [Some("Notes Intro".to_string())]);
 }
