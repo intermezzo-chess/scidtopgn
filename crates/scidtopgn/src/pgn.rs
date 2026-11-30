@@ -569,29 +569,46 @@ impl<'a> PgnParser<'a> {
         well_formed
     }
 
-    /// Whether the line starting at the current `[` starts like a tag: a
-    /// tag name — letters, digits, or underscores — after the `[`, followed
-    /// by whitespace, a quote, or `]`. Only called with the parser at a
-    /// `[`. A line like `[Note: see below]` doesn't start like a tag: its
-    /// name stops at the colon, so it is prose that happens to start with
-    /// `[`, while `[Site unquoted]` does: it is a tag missing its value.
-    fn at_tag_like_line(&self) -> bool {
-        let chars = &self.input.chars()[self.pos + 1..];
-        let mut i = 0;
-        while chars.get(i).is_some_and(|&c| c.is_whitespace()) {
-            i += 1;
+    /// Whether the line starting at the current `[` is a broken tag,
+    /// decided by how far the tag parser gets over the line, as
+    /// [`tag_ahead_is_broken`](Self::tag_ahead_is_broken) reads it. Only
+    /// called with the parser at a `[`.
+    fn at_broken_tag_line(&mut self) -> bool {
+        let (pos, line) = (self.pos, self.line);
+        let broken = self.tag_ahead_is_broken();
+        self.rewind(pos, line);
+        broken
+    }
+
+    /// Whether the tag starting at the current `[` is broken: the tag
+    /// parser reads a name from it — any characters but whitespace or
+    /// `]`, as [`read_tag_name`](Self::read_tag_name) reads one — and
+    /// reaches the value: its opening quote, the `]` where the value
+    /// belongs (`[Site]`), or one unquoted word followed by the `]` or
+    /// the end of the line (`[Site unquoted]`). A line the parser reads
+    /// no tag out of isn't a broken tag: in `[Note: see below]` the
+    /// words after the first are prose, not a value, and a quote inside
+    /// the name means the quote didn't begin a value after a name.
+    fn tag_ahead_is_broken(&mut self) -> bool {
+        self.advance();
+        self.skip_whitespace();
+        let name = self.read_tag_name();
+        if name.is_empty() || name.contains('"') {
+            return false;
         }
-        let name_start = i;
-        while chars
-            .get(i)
-            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            i += 1;
+        self.skip_whitespace();
+        match self.peek() {
+            // The value began, or there is no value: a tag either way,
+            // however the rest of it reads.
+            Some('"') | Some(']') => true,
+            // An unquoted value: a tag if it is the line's last word.
+            Some(_) => {
+                self.read_tag_name();
+                self.skip_line_whitespace();
+                matches!(self.peek(), Some(']') | Some('\n') | None)
+            }
+            None => false,
         }
-        i > name_start
-            && chars
-                .get(i)
-                .is_some_and(|&c| c.is_whitespace() || c == '"' || c == ']')
     }
 
     /// Skips the rest of a game that failed to parse, up to the next tag
@@ -617,7 +634,7 @@ impl<'a> PgnParser<'a> {
                     if self.at_well_formed_tag_line() {
                         break;
                     }
-                    if self.at_tag_like_line() {
+                    if self.at_broken_tag_line() {
                         header = FailedHeader::Broken;
                     }
                 }
@@ -721,10 +738,11 @@ impl<'a> PgnParser<'a> {
                         self.rewind(pos, line);
                         // A line that isn't a tag at all ends the failed
                         // header; a broken tag doesn't. The distinction is
-                        // the line's shape, not the error's message:
-                        // `Expected '"'` also describes a genuine tag
-                        // missing its opening quote or value.
-                        self.failed_header = if self.at_tag_like_line() {
+                        // how far the tag parser gets over the line, not
+                        // the error's message: `Expected '"'` also
+                        // describes a genuine tag missing its opening
+                        // quote or value.
+                        self.failed_header = if self.at_broken_tag_line() {
                             FailedHeader::Broken
                         } else {
                             FailedHeader::Ended

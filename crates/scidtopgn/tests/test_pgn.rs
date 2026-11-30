@@ -566,6 +566,35 @@ fn test_recovery_after_broken_header_keeps_nothing() {
 }
 
 #[test]
+fn test_recovery_after_broken_tag_with_unicode_or_custom_name() {
+    // A broken tag is recognized by how far the tag parser gets over
+    // its line, so a name the parser reads — any characters but
+    // whitespace or `]`, as tag names are read — counts, not only an
+    // ASCII one (#157).
+    // A Unicode name inside a header: the whole failed game is
+    // skipped, not revived as a standard-chess fragment.
+    let pgn = "[Variant \"Chess960\"]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A punctuated name inside a header.
+    let pgn = "[Event \"Bad\"]\n[Engine-Name \"broken]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A Unicode name missing its quotes, inside a header.
+    let pgn = "[Event \"Bad\"]\n[Évaluation unquoted]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A broken Unicode-named tag after a non-tag line, in the recovery
+    // lookahead: it starts a broken header, as an ASCII-named one does.
+    let pgn = "[Note: see below]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A broken punctuated-name tag after a non-tag line.
+    let pgn = "[Note: see below]\n[Engine-Name \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // The next game after the broken header is still imported.
+    let pgn =
+        "[Note: see below]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n[Event \"Next\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Next"]);
+}
+
+#[test]
 fn test_game_without_result_ends_at_whitespace_indented_tags() {
     // A tag line indented with whitespace other than spaces and tabs ends
     // a game without a result, as text before a game allows any whitespace
