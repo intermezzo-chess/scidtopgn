@@ -1182,11 +1182,19 @@ impl Database {
     /// would leave the file it links to out of date. When names are merged,
     /// it returns [`Error::Game`] with [`Error::NameNotFound`] for the first
     /// game that refers to a name the name file doesn't have.
+    /// Returns [`Error::NameFrequencyOverflow`] if a name is used more than
+    /// 16,777,215 times, counting logically deleted games and combining
+    /// names that read the same.
     ///
-    /// After an error, the `Database` keeps its changes, so calling `flush`
-    /// again writes them. The new games' records may already be in the game
-    /// file, as unused bytes at its end: no index entry refers to them, and
-    /// the records before them don't change. [`discard`](Self::discard) or
+    /// After an error, the `Database` keeps its changes for a retry once
+    /// the cause is resolved. For an overflow, reduce the count first, for
+    /// example by using [`compact_games`](Self::compact_games) to remove
+    /// enough deleted games, or discard the pending changes with
+    /// [`discard`](Self::discard).
+    ///
+    /// The new games' records may already be in the game file, as unused
+    /// bytes at its end: no index entry refers to them, and the records
+    /// before them don't change. [`discard`](Self::discard) or
     /// [`compact_games`](Self::compact_games) removes them. If the files
     /// couldn't be replaced, the tree cache file stays deleted, which is
     /// harmless: SCID works out the results again without it.
@@ -1501,9 +1509,14 @@ impl Database {
     /// Returns [`Error::ReadOnly`] if the database was opened with
     /// [`open_read_only`](Self::open_read_only), [`Error::Game`] with
     /// [`Error::NameNotFound`] for the first game that refers to a name the
-    /// name file doesn't have, and [`Error::Io`] if a file can't be written
-    /// or replaced. After an error, the database's files are as they were
-    /// after the unwritten changes were written, or before them if those
+    /// name file doesn't have, [`Error::NameFrequencyOverflow`] if a name
+    /// is used more than 16,777,215 times, or [`Error::Io`] if a file can't
+    /// be written or replaced. The counts include logically deleted games
+    /// and combine names that read the same. For recovery from an overflow,
+    /// see [`flush`](Self::flush).
+    ///
+    /// After an error, the database's files are as they were after the
+    /// unwritten changes were written, or before them if those
     /// couldn't be written, unless a file that was moved aside couldn't be
     /// put back; it is then left in the temporary directory. The `Database`
     /// can still be used.
