@@ -286,8 +286,24 @@ pub struct PgnParser<'a> {
     /// The line the game last read starts on, or 0 before the first.
     game_line: u32,
     in_movetext: bool,
+    /// How the current game's header failed, which decides whether the tag
+    /// lines after it are the failed game's or the next game's. A broken
+    /// header until a tag fails to read as anything else.
+    failed_header: FailedHeader,
     /// Whether reading the input failed, which ends the games.
     read_failed: bool,
+}
+
+/// How a failed header ends, which decides whether the tag lines after it
+/// are the failed game's or the next game's.
+#[derive(Clone, Copy)]
+enum FailedHeader {
+    /// The header ended at a line that isn't a tag at all: the first
+    /// well-formed tag after it starts a new game.
+    Ended,
+    /// The header is broken: its remaining tag lines are the failed
+    /// game's own, and are skipped with it.
+    Broken,
 }
 
 impl<'a> PgnParser<'a> {
@@ -345,6 +361,7 @@ impl<'a> PgnParser<'a> {
             games: 0,
             game_line: 0,
             in_movetext: false,
+            failed_header: FailedHeader::Broken,
             read_failed: false,
         }
     }
@@ -552,24 +569,57 @@ impl<'a> PgnParser<'a> {
         well_formed
     }
 
+    /// Whether the line starting at the current `[` starts like a tag: a
+    /// tag name — letters, digits, or underscores — after the `[`, followed
+    /// by whitespace, a quote, or `]`. Only called with the parser at a
+    /// `[`. A line like `[Note: see below]` doesn't start like a tag: its
+    /// name stops at the colon, so it is prose that happens to start with
+    /// `[`, while `[Site unquoted]` does: it is a tag missing its value.
+    fn at_tag_like_line(&self) -> bool {
+        let chars = &self.input.chars()[self.pos + 1..];
+        let mut i = 0;
+        while chars.get(i).is_some_and(|&c| c.is_whitespace()) {
+            i += 1;
+        }
+        let name_start = i;
+        while chars
+            .get(i)
+            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            i += 1;
+        }
+        i > name_start
+            && chars
+                .get(i)
+                .is_some_and(|&c| c.is_whitespace() || c == '"' || c == ']')
+    }
+
     /// Skips the rest of a game that failed to parse, up to the next tag
     /// line outside a comment. If the game failed in its tags, its remaining
     /// tag lines are skipped first; a failed tag leaves the parser just after
-    /// its `[`. If the failed header ended at its malformed line — the line
-    /// wasn't a tag at all — the first well-formed tag after it starts the
-    /// next game instead of being skipped with the failed one.
-    fn skip_to_next_game(&mut self, header_ended: bool) {
+    /// its `[`. If the failed header ended at a line that isn't a tag at
+    /// all, the first well-formed tag after it starts the next game
+    /// instead of being skipped with the failed one. A broken tag after
+    /// the header ended starts a broken header instead: its remaining
+    /// tags and moves are the failed game's.
+    fn skip_to_next_game(&mut self, header: FailedHeader) {
         if !self.in_movetext {
             if !self.at_line_start() {
                 self.skip_to_end_of_line();
             }
+            let mut header = header;
             loop {
                 self.skip_line_whitespace();
                 if self.peek() != Some('[') {
                     break;
                 }
-                if header_ended && self.at_well_formed_tag_line() {
-                    break;
+                if matches!(header, FailedHeader::Ended) {
+                    if self.at_well_formed_tag_line() {
+                        break;
+                    }
+                    if self.at_tag_like_line() {
+                        header = FailedHeader::Broken;
+                    }
                 }
                 self.skip_to_end_of_line();
             }
@@ -656,6 +706,7 @@ impl<'a> PgnParser<'a> {
         let mut result_tag = None;
         let mut comments = Vec::new();
         self.in_movetext = false;
+        self.failed_header = FailedHeader::Broken;
 
         loop {
             self.skip_whitespace();
@@ -668,6 +719,16 @@ impl<'a> PgnParser<'a> {
                         // A malformed tag may have read past its line, into
                         // the next game. Recovery starts from the tag.
                         self.rewind(pos, line);
+                        // A line that isn't a tag at all ends the failed
+                        // header; a broken tag doesn't. The distinction is
+                        // the line's shape, not the error's message:
+                        // `Expected '"'` also describes a genuine tag
+                        // missing its opening quote or value.
+                        self.failed_header = if self.at_tag_like_line() {
+                            FailedHeader::Broken
+                        } else {
+                            FailedHeader::Ended
+                        };
                         self.advance();
                     })?;
                     // Like SCID, a comment between tags is ignored.
@@ -1081,16 +1142,11 @@ impl PgnParser<'_> {
                 Some(Ok(game))
             }
             Err(source) => {
-                // A line starting with `[` that isn't a tag ends the failed
-                // header at that line: the next well-formed tag starts a new
-                // game. A broken tag doesn't end it: its remaining tag lines
-                // are the failed game's own, and are skipped with it.
-                // `read_string` reports a missing opening quote as
-                // "Expected '\"'", which is the only way a line fails to be
-                // a tag at all.
-                let header_ended =
-                    matches!(&source, Error::Parse { message, .. } if message == "Expected '\"'");
-                self.skip_to_next_game(header_ended);
+                // How the failed header ends decides whether the tag lines
+                // after it are the failed game's or the next game's. It is
+                // recorded when the tag fails to read (see `failed_header`),
+                // not matched from the error's message.
+                self.skip_to_next_game(self.failed_header);
                 Some(Err(Error::PgnGame {
                     number: self.games,
                     line,

@@ -535,6 +535,37 @@ fn test_recovery_after_non_tag_line_keeps_next_game() {
 }
 
 #[test]
+fn test_recovery_after_malformed_tag_skips_remaining_tags() {
+    // A malformed tag doesn't end the failed header: its remaining tags
+    // are the failed game's own, and are skipped with it (#157).
+    // A missing opening quote.
+    let pgn = "[Event \"Bad\"]\n[Site unquoted]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A missing value.
+    let pgn = "[Event \"Bad\"]\n[Site]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A missing value as the first tag, with remaining tags.
+    let pgn = "[Site]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A variant tag before the malformed tag is lost with the header: the
+    // remainder isn't accepted as standard chess.
+    let pgn = "[Variant \"Chess960\"]\n[Site unquoted]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+}
+
+#[test]
+fn test_recovery_after_broken_header_keeps_nothing() {
+    // A broken tag after the header ended starts a broken header: its
+    // remaining tags and moves are the failed game's (#157).
+    let pgn = "[Note: see below]\n[Event \"Bad tag]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // The next game after the broken header is still imported.
+    let pgn =
+        "[Note: see below]\n[Event \"Bad tag]\n[Site \"S\"]\n\n1. d4 d5 *\n[Event \"Next\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Next"]);
+}
+
+#[test]
 fn test_game_without_result_ends_at_whitespace_indented_tags() {
     // A tag line indented with whitespace other than spaces and tabs ends
     // a game without a result, as text before a game allows any whitespace
@@ -949,7 +980,7 @@ fn test_comments_before_the_first_move() {
     assert_eq!(variation_comment(&game, "e4"), Some("Or"));
     assert_eq!(node(&game, "d4").comment, None);
 
-    // Like SCID, a comment between tags is ignored.
+    // Unlike SCID, a brace comment between tags is ignored.
     let game =
         parse_single_game("[Event \"x\"]\n{between}\n[Site \"y\"]\n\n{Intro} 1. e4 *\n").unwrap();
     assert_eq!(game.site, "y");
@@ -1118,7 +1149,7 @@ fn test_pre_game_text_whitespace() {
 
 #[test]
 fn test_pre_game_text_comes_before_the_first_comment() {
-    // Like SCID, a comment between tags is ignored, but the text is kept.
+    // Unlike SCID, a brace comment between tags is ignored. The text is kept.
     let pgn = "Notes\n\n[Event \"x\"]\n{between}\n[Site \"y\"]\n\n{Intro} 1. e4 *\n";
     assert_eq!(first_comments(pgn), [Some("Notes Intro".to_string())]);
 }
