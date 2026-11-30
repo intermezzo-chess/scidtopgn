@@ -142,6 +142,32 @@ fn test_nul_in_text_before_a_game_reports_the_line_with_the_nul() {
 }
 
 #[test]
+fn test_nul_in_text_before_a_game_warns_in_line_order() {
+    // Issue #161: the warning for a NUL in the text before a game is
+    // recorded before the tags are read, so the game's warnings are in
+    // line order: the NUL on line 1, the text that isn't UTF-8 on
+    // line 2, and the rating on line 3.
+    let pgn = b"Notes\0more\n[Event \"\xe9\"]\n[WhiteElo \"99999\"]\n\n1. e4 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::NotUtf8,
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(game), [1, 2, 3]);
+}
+
+#[test]
 fn test_parse_castling() {
     let pgn = r#"[Event "Test"]
 [Site "?"]

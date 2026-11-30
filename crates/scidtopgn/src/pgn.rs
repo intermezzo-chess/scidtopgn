@@ -653,6 +653,15 @@ impl<'a> PgnParser<'a> {
     fn read_game(&mut self, pre_game_text: &str, pre_game_nul_line: Option<u32>) -> Result<Game> {
         self.games += 1;
         let mut game = Game::new();
+        // The warning for a NUL in the text before the game is recorded
+        // before the tags are read, so the game's warnings stay in line
+        // order, as `warn_not_utf8` assumes when it places its own warning
+        // among them.
+        if !pre_game_text.is_empty() {
+            if let Some(line) = pre_game_nul_line {
+                self.warn(&mut game, line, PgnWarningKind::NulInComment);
+            }
+        }
         let mut fen = None;
         let mut variant = None;
         let mut result_tag = None;
@@ -749,9 +758,6 @@ impl<'a> PgnParser<'a> {
         game.first_move = Some(start_idx);
         game.current_move = Some(start_idx);
         if !pre_game_text.is_empty() {
-            if let Some(line) = pre_game_nul_line {
-                self.warn(&mut game, line, PgnWarningKind::NulInComment);
-            }
             game.append_comment(comment_up_to_nul(pre_game_text));
         }
         for comment in &comments {
