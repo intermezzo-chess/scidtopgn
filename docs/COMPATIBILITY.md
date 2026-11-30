@@ -545,8 +545,6 @@ In a comment, each run of whitespace, including line breaks, becomes one space, 
 
 **SCID's source:** [`PgnParser::GetComment`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l512), [`strSingleSpace`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/misc.cpp#l734), [`PgnParser::ExtractPgnTag`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l312), [`PgnParser::ParseMoves`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l1044), [`PgnParser::GetGameToken`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l785).
 
-**SCID's source:** [`PgnParser::GetComment`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l512), [`strSingleSpace`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/misc.cpp#l734), [`PgnParser::ExtractPgnTag`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l312), [`PgnParser::ParseMoves`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l1044), [`PgnParser::GetGameToken`](https://sourceforge.net/p/scidvspc/code/3570/tree/src/pgnparse.cpp#l785).
-
 ### Player names and ratings
 
 These cases were added by [#43](https://github.com/intermezzo-chess/scidtopgn/issues/43). Before #43, `scidtopgn` stored player names as written, read a rating only from `WhiteElo` and `BlackElo`, and exported every rating as `WhiteElo` or `BlackElo`.
