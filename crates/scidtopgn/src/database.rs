@@ -99,10 +99,12 @@ use shakmaty::{Board, Position, Role};
 ///
 /// # Name frequencies
 ///
-/// Before the first record change, or when writing other changes, name
-/// frequencies are counted from the index, including logically deleted games.
-/// Stored counts are not trusted. Reading and closing an unchanged database
-/// writes nothing. Repeated changes reuse the counts; they do not recount.
+/// Ordinary writes initialize name frequencies from the index when needed.
+/// This includes logically deleted games. Stored counts are not trusted.
+/// Additions, copies and updates then reuse and maintain those counts without
+/// recounting. [`compact_names`](Self::compact_names) recounts all references
+/// on each call. [`compact_games`](Self::compact_games) recounts only retained
+/// games. Reading and closing an unchanged database writes nothing.
 /// A name can have at most 16,777,215 references, and a player appearing as
 /// both White and Black contributes two. A change exceeding that limit returns
 /// [`Error::NameFrequencyOverflow`] before adding names or a game record.

@@ -95,9 +95,10 @@ Import, append, update, delete, and merge are each a [scenario](SCID_COMPAT.md#s
 
 ### Name frequencies and the storage limit
 
-Before the first record change, or when writing other changes, scidtopgn
-counts name references from the index, including logically deleted games.
-It does this once per open database and maintains the counts as games change.
+Ordinary writes initialize name counts from the index when needed. This
+includes logically deleted games. Additions, copies and updates then reuse
+and maintain those counts without recounting. Name compaction recounts all
+references on each call. Game compaction recounts only retained games.
 Reading or closing an unchanged database leaves its files alone. As with
 SCID's normal open, stale stored counts do not prevent appending to a small
 database (`test_cli_append_recounts_a_stale_frequency_at_the_limit`).
