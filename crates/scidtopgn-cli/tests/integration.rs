@@ -1037,6 +1037,30 @@ fn test_cli_import_keeps_text_before_games() {
 }
 
 #[test]
+fn test_cli_export_of_a_comment_with_braces_imports_again() {
+    let pgn = "a } 1-0 {b\n\n[Event \"A\"]\n[Result \"*\"]\n\n1. e4 *\n\n\
+               [Event \"B\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+    let export = |db: &Path| {
+        let output = cli().arg(db).output().expect("Failed to run CLI");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).expect("PGN should be UTF-8")
+    };
+
+    let first = TempDir::new().expect("Failed to create temp dir");
+    let (db_path, _) = import_pgn(first.path(), pgn);
+    let exported = export(&db_path);
+    assert!(exported.contains("{a ) 1-0 (b} 1. e4\n*\n"), "{exported}");
+
+    // The export imports without warnings, as the same games.
+    let second = TempDir::new().expect("Failed to create temp dir");
+    let (db_path, stderr) = import_pgn(second.path(), &exported);
+    assert!(!stderr.contains("Warning"), "{stderr}");
+    assert!(stderr.contains("2 games imported, 0 skipped"), "{stderr}");
+    assert_eq!(imported_events(&db_path), ["A", "B"]);
+    assert_eq!(export(&db_path), exported);
+}
+
+#[test]
 fn test_cli_import_accepts_tag_pairs_across_lines() {
     let temp = TempDir::new().expect("Failed to create temp dir");
     let pgn_path = temp.path().join("split.pgn");
