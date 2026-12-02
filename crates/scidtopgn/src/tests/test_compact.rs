@@ -625,6 +625,78 @@ fn test_compacting_a_read_only_database_changes_nothing() {
 }
 
 #[test]
+fn test_compaction_refuses_a_read_only_name_or_index_file() {
+    for ext in ["si4", "sn4"] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = five_with_deleted(temp.path(), &[1]);
+        let mut db = Database::open(&path).unwrap();
+        // Game 0's White is used only by game 0, so compacting the names
+        // rewrites the files; game 1 is deleted, so compacting the games
+        // does too.
+        db.update_game(0, &parse_single_game(NEW_GAME).unwrap())
+            .unwrap();
+        let before = database_bytes(&path);
+        let files = files_in(temp.path());
+
+        let file = path.with_extension(ext);
+        let original = std::fs::metadata(&file).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&file, read_only).unwrap();
+
+        for compact in [Database::compact_games, Database::compact_names] {
+            let err = compact(&mut db).unwrap_err();
+            assert!(matches!(err, Error::Io(_)), "{err:?}");
+            let message = err.to_string();
+            assert!(message.contains(&format!("five.{ext}")), "{message}");
+            assert!(message.contains("read-only"), "{message}");
+        }
+        assert_eq!(database_bytes(&path), before);
+        assert_eq!(files_in(temp.path()), files);
+
+        // The changes are kept, and compaction succeeds once the file can
+        // be replaced.
+        std::fs::set_permissions(&file, original).unwrap();
+        db.compact_names().unwrap();
+        assert_eq!(db.get_game(0).unwrap().white, "Kasparov, Garry");
+        db.compact_games().unwrap();
+        assert_eq!(db.num_games(), 4);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_compaction_refuses_a_linked_name_or_index_file() {
+    for ext in ["si4", "sn4"] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = five_with_deleted(temp.path(), &[1]);
+        let file = path.with_extension(ext);
+        let target = temp.path().join("target");
+        std::fs::rename(&file, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let contents = std::fs::read(&target).unwrap();
+
+        let mut db = Database::open(&path).unwrap();
+        db.update_game(0, &parse_single_game(NEW_GAME).unwrap())
+            .unwrap();
+        let before = database_bytes(&path);
+
+        for compact in [Database::compact_games, Database::compact_names] {
+            let err = compact(&mut db).unwrap_err();
+            assert!(matches!(err, Error::Io(_)), "{err:?}");
+            let message = err.to_string();
+            assert!(message.contains(&format!("five.{ext}")), "{message}");
+            assert!(message.contains("symbolic link"), "{message}");
+        }
+
+        assert_eq!(std::fs::read_link(&file).unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), contents);
+        assert_eq!(database_bytes(&path), before);
+        assert!(db.get_game(0).is_ok());
+    }
+}
+
+#[test]
 fn test_compacting_one_database_leaves_another_beside_it() {
     let temp = tempfile::TempDir::new().unwrap();
     let five = five_with_deleted(temp.path(), &[0]);
