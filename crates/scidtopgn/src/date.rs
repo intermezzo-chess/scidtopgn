@@ -109,24 +109,27 @@ impl Date {
     }
 }
 
-/// Formats the date as PGN writes it, with `?` for unknown parts, such as
-/// `2022.12.??`.
+/// Formats the date as PGN writes it, with `?` for each unknown part, such
+/// as `2022.12.??`. Each part is written on its own, so a known part is kept
+/// when another part is unknown, as SCID does.
 impl std::fmt::Display for Date {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let year = self.year();
-        let month = self.month();
-        let day = self.day();
-
-        if year == 0 && month == 0 && day == 0 {
-            write!(f, "????.??.??")
-        } else if year == 0 {
-            write!(f, "????.{:02}.{:02}", month, day)
-        } else if month == 0 {
-            write!(f, "{:04}.??.??", year)
-        } else if day == 0 {
-            write!(f, "{:04}.{:02}.??", year, month)
+        if self.year() == 0 {
+            write!(f, "????")?;
         } else {
-            write!(f, "{:04}.{:02}.{:02}", year, month, day)
+            write!(f, "{:04}", self.year())?;
+        }
+        write!(f, ".")?;
+        if self.month() == 0 {
+            write!(f, "??")?;
+        } else {
+            write!(f, "{:02}", self.month())?;
+        }
+        write!(f, ".")?;
+        if self.day() == 0 {
+            write!(f, "??")
+        } else {
+            write!(f, "{:02}", self.day())
         }
     }
 }
@@ -231,11 +234,17 @@ mod tests {
 
     #[test]
     fn test_date_strings_with_unknown_parts() {
+        // Every combination of known and unknown parts, written as SCID
+        // writes them: digits for a known part, `?`s for an unknown one.
         for (text, year, month, day) in [
-            ("????.12.19", 0, 12, 19),
-            ("2022.12.??", 2022, 12, 0),
-            ("2022.??.??", 2022, 0, 0),
             ("????.??.??", 0, 0, 0),
+            ("????.??.06", 0, 0, 6),
+            ("????.05.??", 0, 5, 0),
+            ("????.05.06", 0, 5, 6),
+            ("2020.??.??", 2020, 0, 0),
+            ("2020.??.06", 2020, 0, 6),
+            ("2020.05.??", 2020, 5, 0),
+            ("2020.05.06", 2020, 5, 6),
         ] {
             let date = Date::from_string(text);
             assert_eq!(date.raw(), date_make(year, month, day), "{text}");
