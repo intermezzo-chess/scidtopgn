@@ -713,6 +713,76 @@ fn test_event_date_is_stored_only_in_the_index() {
 }
 
 #[test]
+fn test_dates_with_unknown_parts_round_trip_through_a_database() {
+    // The issue's reproduction: import a game, then export it. Every
+    // combination of known and unknown parts of the game's date survives,
+    // written as SCID writes it. An event date survives too, for the
+    // combinations the index can store: its year must be known, within 3
+    // years of the game's year. An event date with an unknown year isn't
+    // stored, as in SCID.
+    for text in [
+        "????.??.??",
+        "????.??.06",
+        "????.05.??",
+        "????.05.06",
+        "2020.??.??",
+        "2020.??.06",
+        "2020.05.??",
+        "2020.05.06",
+    ] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"{text}\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n\n1. e4 *\n"
+        );
+        let game = crate::parse_single_game(&pgn).unwrap();
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("date_unknown_parts");
+        let mut db = Database::create(&path).unwrap();
+        db.add_game(&game).unwrap();
+        db.close().unwrap();
+
+        let mut db = Database::open(&path).unwrap();
+        let read = db.get_game(0).unwrap();
+        assert_eq!(read.date, Date::from_string(text), "{text}");
+        let exported = read.to_pgn();
+        assert!(
+            exported.contains(&format!("[Date \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+        let reimported = crate::parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.date, game.date, "{text}");
+    }
+
+    for event_date in ["2020.??.??", "2020.??.06", "2020.05.??", "2020.05.06"] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"2020.05.06\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n[EventDate \"{event_date}\"]\n\n1. e4 *\n"
+        );
+        let game = crate::parse_single_game(&pgn).unwrap();
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("event_date_unknown_parts");
+        let mut db = Database::create(&path).unwrap();
+        db.add_game(&game).unwrap();
+        db.close().unwrap();
+
+        let mut db = Database::open(&path).unwrap();
+        let read = db.get_game(0).unwrap();
+        assert_eq!(
+            read.event_date,
+            Some(Date::from_string(event_date)),
+            "{event_date}"
+        );
+        let exported = read.to_pgn();
+        assert!(
+            exported.contains(&format!("[EventDate \"{event_date}\"]")),
+            "{event_date}: exported as {exported}"
+        );
+        let reimported = crate::parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.event_date, game.event_date, "{event_date}");
+    }
+}
+
+#[test]
 fn test_reads_the_event_date_from_earlier_records() {
     // Earlier versions also stored the event date in the record, as 255
     // and three bytes, where it is the only copy of one the index can't
