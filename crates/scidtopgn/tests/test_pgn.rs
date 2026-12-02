@@ -2123,3 +2123,41 @@ fn test_read_error_ends_the_games() {
     let mut parser = PgnParser::from_reader(FailingAfter(b"1. e4 e5"));
     assert!(matches!(parser.parse_game(), Err(Error::Io(_))));
 }
+
+#[test]
+fn test_dates_with_unknown_parts_round_trip() {
+    // Every combination of known and unknown parts, for both the game's
+    // date and its event date, survives export and import, written as SCID
+    // writes them: digits for a known part, `?`s for an unknown one.
+    for text in [
+        "????.??.??",
+        "????.??.06",
+        "????.05.??",
+        "????.05.06",
+        "2020.??.??",
+        "2020.??.06",
+        "2020.05.??",
+        "2020.05.06",
+    ] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"{text}\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n[EventDate \"{text}\"]\n\n1. e4 *\n"
+        );
+        let game = parse_single_game(&pgn).unwrap();
+        assert_eq!(game.date, Date::from_string(text), "{text}");
+        assert_eq!(game.event_date, Some(Date::from_string(text)), "{text}");
+
+        let exported = game.to_pgn();
+        assert!(
+            exported.contains(&format!("[Date \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+        assert!(
+            exported.contains(&format!("[EventDate \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+
+        let reimported = parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.date, game.date, "{text}");
+        assert_eq!(reimported.event_date, game.event_date, "{text}");
+    }
+}
