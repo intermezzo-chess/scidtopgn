@@ -1061,6 +1061,52 @@ fn test_cli_export_of_a_comment_with_braces_imports_again() {
 }
 
 #[test]
+fn test_cli_export_of_a_name_with_a_line_feed_imports_again() {
+    // Issue #153's reproduction: `one` with a name file whose first player
+    // is `A`, a line feed, and `B`. Its export used to lose White, the event,
+    // and the site when it was imported again.
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    let source = temp.path().join("lf");
+    for ext in ["si4", "sg4"] {
+        std::fs::copy(
+            get_workspace_root().join(format!("tests/data/one.{ext}")),
+            source.with_extension(ext),
+        )
+        .expect("Failed to copy fixture");
+    }
+    let mut names = b"Scid.sn\0".to_vec();
+    names.extend([0; 4]);
+    for n in [2u32, 1, 1, 1, 1, 1, 1, 1] {
+        names.extend_from_slice(&n.to_be_bytes()[1..]);
+    }
+    names.extend_from_slice(b"\0\0\x01\x03A\nB\0\x01\x01\x01\0Z");
+    names.extend_from_slice(b"\0\0\x01\x01E\0\0\x01\x01S\0\0\x01\x011");
+    std::fs::write(source.with_extension("sn4"), &names).expect("Failed to write names");
+
+    let output = cli().arg(&source).output().expect("Failed to run CLI");
+    assert!(output.status.success());
+    let exported = String::from_utf8(output.stdout).expect("PGN should be UTF-8");
+    assert!(exported.contains("[White \"A B\"]\n"), "{exported}");
+    assert_eq!(
+        std::fs::read(source.with_extension("sn4")).expect("Failed to read names"),
+        names,
+        "export doesn't change the name file"
+    );
+
+    let (db_path, stderr) = import_pgn(temp.path(), &exported);
+    assert!(!stderr.contains("Warning"), "{stderr}");
+    assert!(stderr.contains("1 games imported, 0 skipped"), "{stderr}");
+    let game = scidtopgn::Database::open(&db_path)
+        .expect("Failed to open database")
+        .get_game(0)
+        .expect("Failed to read game");
+    assert_eq!(
+        [game.white, game.black, game.event, game.site, game.round],
+        ["A B", "Z", "E", "S", "1"]
+    );
+}
+
+#[test]
 fn test_cli_import_accepts_tag_pairs_across_lines() {
     let temp = TempDir::new().expect("Failed to create temp dir");
     let pgn_path = temp.path().join("split.pgn");
