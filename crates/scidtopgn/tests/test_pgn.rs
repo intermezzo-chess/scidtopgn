@@ -1095,6 +1095,53 @@ fn test_pre_game_text_comes_before_the_first_comment() {
 }
 
 #[test]
+fn test_pre_game_text_with_braces_round_trips() {
+    for text in [
+        "plain } text",
+        "a } 1-0 b",
+        "}start",
+        "end}",
+        "}",
+        "}}",
+        "a } b } c",
+        "a } 1-0 {b",
+        "x { open",
+        "line one }\n} line two",
+        "no braces (or [brackets])",
+    ] {
+        let pgn = format!(
+            "{text}\n\n[Event \"A\"]\n[Result \"*\"]\n\n1. e4 $1 e5 *\n\n\
+             [Event \"B\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n"
+        );
+        let games = parse_pgn(&pgn).unwrap();
+        assert_eq!(first_comments(&pgn), [Some(text.to_string()), None]);
+
+        // Each brace is written as a parenthesis, and the rest as it is.
+        let replaced = text.replace('{', "(").replace('}', ")");
+        let exported: String = games.iter().map(|game| game.to_pgn() + "\n").collect();
+        assert!(
+            exported.contains(&format!("\n{{{replaced}}} 1. e4 ! e5\n*\n")),
+            "{exported}"
+        );
+
+        let reimported = parse_pgn(&exported).unwrap();
+        assert_eq!(reimported.len(), 2, "{exported}");
+        for game in &reimported {
+            assert!(game.warnings.is_empty(), "{:?}", game.warnings);
+        }
+        // Like any comment, the text is read back without its line breaks.
+        let expected = replaced.replace('\n', " ");
+        assert_eq!(first_comments(&exported), [Some(expected), None]);
+        assert_eq!(sans(&reimported[0]), ["e4", "e5"]);
+        assert_eq!(node(&reimported[0], "e4").nags, [1]);
+        assert_eq!(reimported[0].result, GameResult::None);
+        assert_eq!(reimported[1].event, "B");
+        assert_eq!(sans(&reimported[1]), ["d4"]);
+        assert_eq!(reimported[1].result, GameResult::Black);
+    }
+}
+
+#[test]
 fn test_comments_between_games_are_skipped() {
     for comments in [
         "; a line comment\n",
