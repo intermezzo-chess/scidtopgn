@@ -462,6 +462,7 @@ impl Database {
     /// Returns [`Error::GameTooLarge`] if the game's record is longer than
     /// 131,071 bytes, the most the index can record,
     /// [`Error::TagTooLong`] if a tag's value is longer than 255 bytes,
+    /// [`Error::EmptyTagName`] if a tag's name is empty,
     /// [`Error::IndexFull`], [`Error::NameBaseFull`], or
     /// [`Error::GameFileFull`] if the database can't hold another game,
     /// name, or record, [`Error::InvalidMove`] or
@@ -629,7 +630,8 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`Error::GameNotFound`] if there is no such game, and
-    /// otherwise the same errors as [`add_game`](Self::add_game). After an
+    /// otherwise the same errors as [`add_game`](Self::add_game), such as
+    /// [`Error::TagTooLong`] and [`Error::EmptyTagName`]. After an
     /// error, the game's index entry and the name frequencies are unchanged,
     /// though a new name or the new record may stay in the files unused.
     ///
@@ -1018,8 +1020,16 @@ impl Database {
     /// A name longer than [`MAX_TAG_LEN`](crate::game::MAX_TAG_LEN) bytes is
     /// cut to it, as SCID's `AddPgnTag` does, but before a character the cut
     /// would split.
+    ///
+    /// An empty name is rejected: SCID writes it as a length of 0, which
+    /// ends the tags, so the record can't be read back (#169).
     fn encode_tags(&self, buf: &mut ByteBuffer, game: &Game) -> Result<()> {
         for tag in &game.tags {
+            if tag.name.is_empty() {
+                return Err(Error::EmptyTagName {
+                    value: tag.value.clone(),
+                });
+            }
             if tag.value.len() > MAX_TAG_VALUE_LEN {
                 return Err(Error::TagTooLong {
                     name: tag.name.clone(),

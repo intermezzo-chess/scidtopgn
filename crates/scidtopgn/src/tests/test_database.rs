@@ -1784,6 +1784,82 @@ fn test_update_game_with_a_tag_value_too_long_changes_nothing() {
     assert_eq!(database_bytes(&path), before);
 }
 
+/// A game with `tags`, in order, besides those with fields of their own.
+fn game_with_tags(tags: &[(&str, &str)]) -> Game {
+    let mut game = crate::parse_single_game("[Event \"x\"]\n\n1. e4 *\n").unwrap();
+    for (name, value) in tags {
+        game.add_tag(name, value);
+    }
+    game
+}
+
+#[test]
+fn test_add_game_rejects_an_empty_tag_name() {
+    // #169: the name's length byte of 0 ended the tags, so the game was
+    // stored but couldn't be read back.
+    for (tags, value) in [
+        (&[("", "v")][..], "v"),
+        (&[("", "v"), ("After", "w")][..], "v"),
+        (&[("Before", "u"), ("", "v")][..], "v"),
+        (&[("Before", "u"), ("", "v"), ("After", "w")][..], "v"),
+        (&[("", "")][..], ""),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("empty_tag_name");
+        Database::create(&path).unwrap().close().unwrap();
+        let before = database_bytes(&path);
+
+        let mut db = Database::open(&path).unwrap();
+        match db.add_game(&game_with_tags(tags)) {
+            Err(Error::EmptyTagName { value: rejected }) => assert_eq!(rejected, value),
+            other => panic!("expected an empty tag name error for {tags:?}, got {other:?}"),
+        }
+        assert_eq!(db.num_games(), 0);
+        assert!(all_names(&db).iter().all(Vec::is_empty));
+        db.close().unwrap();
+
+        assert_eq!(database_bytes(&path), before, "{tags:?}");
+    }
+}
+
+#[test]
+fn test_the_first_tag_that_cannot_be_stored_gives_the_error() {
+    let long = "a".repeat(256);
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut db = Database::create(temp.path().join("first_bad_tag")).unwrap();
+    assert!(matches!(
+        db.add_game(&game_with_tags(&[("Note", &long), ("", "v")])),
+        Err(Error::TagTooLong { length: 256, .. })
+    ));
+    assert!(matches!(
+        db.add_game(&game_with_tags(&[("", "v"), ("Note", &long)])),
+        Err(Error::EmptyTagName { .. })
+    ));
+    assert_eq!(db.num_games(), 0);
+}
+
+#[test]
+fn test_update_game_with_an_empty_tag_name_changes_nothing() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    let entry = entry_bytes(&db, 0);
+    let names = all_names(&db);
+    let mut game = game_with_tags(&[("Before", "u"), ("", "v"), ("After", "w")]);
+    game.white = "A new player".to_string();
+    match db.update_game(0, &game) {
+        Err(Error::EmptyTagName { value }) => assert_eq!(value, "v"),
+        other => panic!("expected an empty tag name error, got {other:?}"),
+    }
+    assert_eq!(entry_bytes(&db, 0), entry);
+    assert_eq!(all_names(&db), names);
+    db.close().unwrap();
+
+    assert_eq!(database_bytes(&path), before);
+}
+
 #[test]
 fn test_tag_names_longer_than_240_bytes_are_cut() {
     let n = |len| "n".repeat(len);
