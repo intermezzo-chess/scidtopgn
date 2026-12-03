@@ -608,6 +608,49 @@ fn test_recovery_after_malformed_multiword_tag_skips_remaining_tags() {
 }
 
 #[test]
+fn test_recovery_after_malformed_first_tag_skips_remaining_tags() {
+    // A malformed first tag doesn't end the failed header either: word
+    // count or quote placement alone must not reopen its remaining tags
+    // as a new game (#157).
+    let good = "[Event \"Next\"]\n\n1. e4 *\n";
+    for broken in [
+        // Missing quotes around a multiword value, as the first tag.
+        "[Event World Championship]\n[Site \"S\"]\n\n1. e4 *\n",
+        // Missing whitespace before a quoted value, as the first tag.
+        "[Event\"Bad\"]\n[Site \"S\"]\n\n1. e4 *\n",
+        // A multiword value on another Seven Tag Roster tag, as the
+        // first tag.
+        "[Site New York]\n[White \"W\"]\n\n1. d4 d5 *\n",
+        // The same malformed first tags after a bracketed note: the
+        // recovery lookahead classifies them the same way.
+        "[Note: see below]\n[Event World Championship]\n[Site \"S\"]\n\n1. e4 *\n",
+        "[Note: see below]\n[Event\"Bad\"]\n[Site \"S\"]\n\n1. e4 *\n",
+    ] {
+        assert_eq!(events(broken), ["error"], "{broken}");
+        // The next game after the failed one is still imported.
+        assert_eq!(
+            events(&[broken, good].join("\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // CRLF line endings.
+        assert_eq!(events(&broken.replace('\n', "\r\n")), ["error"], "{broken}");
+        assert_eq!(
+            events(&[broken, good].join("\n").replace('\n', "\r\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // Reads as small as one byte.
+        assert_eq!(events_chunked(broken, 1), ["error"], "{broken}");
+        assert_eq!(
+            events_chunked(&[broken, good].join("\n"), 1),
+            ["error", "Next"],
+            "{broken}"
+        );
+    }
+}
+
+#[test]
 fn test_recovery_after_broken_header_keeps_nothing() {
     // A broken tag after the header ended starts a broken header: its
     // remaining tags and moves are the failed game's (#157).

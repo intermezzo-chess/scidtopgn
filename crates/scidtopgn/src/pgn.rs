@@ -589,25 +589,48 @@ impl<'a> PgnParser<'a> {
     /// belongs (`[Site]`), or one unquoted word followed by the `]` or
     /// the end of the line (`[Site unquoted]`). A line the parser reads
     /// no tag out of isn't a broken tag: in `[Note: see below]` the
-    /// words after the first are prose, not a value, and a quote inside
-    /// the name means the quote didn't begin a value after a name.
+    /// words after the first are prose, not a value. A line whose name
+    /// is one of the PGN standard's tag names is a broken tag however
+    /// its value reads: `[Event World Championship]` is a tag with its
+    /// quotes missing, not prose, and in `[Event"Bad"]` the quote
+    /// didn't begin a value only because its whitespace is missing.
     fn tag_ahead_is_broken(&mut self) -> bool {
         self.advance();
         self.skip_whitespace();
         let name = self.read_tag_name();
-        if name.is_empty() || name.contains('"') {
+        if name.is_empty() {
             return false;
+        }
+        // A quote inside the name means the quote didn't begin a value
+        // after a name — unless the part before it is a standard tag
+        // name, so `[Event"Bad"]` is a tag with its whitespace missing.
+        if let Some((before_quote, _)) = name.split_once('"') {
+            return is_standard_tag_name(before_quote);
         }
         self.skip_whitespace();
         match self.peek() {
             // The value began, or there is no value: a tag either way,
             // however the rest of it reads.
             Some('"') | Some(']') => true,
-            // An unquoted value: a tag if it is the line's last word.
+            // An unquoted value: a tag if it is the line's last word —
+            // or if the name is a standard tag's, however many words
+            // the value has: word count alone must not decide that a
+            // standard tag is prose.
             Some(_) => {
-                self.read_tag_name();
-                self.skip_line_whitespace();
-                matches!(self.peek(), Some(']') | Some('\n') | None)
+                if is_standard_tag_name(&name) {
+                    loop {
+                        self.read_tag_name();
+                        self.skip_line_whitespace();
+                        if matches!(self.peek(), Some(']') | Some('\n') | None) {
+                            break;
+                        }
+                    }
+                    true
+                } else {
+                    self.read_tag_name();
+                    self.skip_line_whitespace();
+                    matches!(self.peek(), Some(']') | Some('\n') | None)
+                }
             }
             None => false,
         }
@@ -1203,6 +1226,20 @@ pub(crate) fn windows_1252_char(byte: u8) -> char {
         // The rest are the same as in Latin-1.
         _ => char::from(byte),
     }
+}
+
+/// The tag names the PGN standard defines for every game — the Seven Tag
+/// Roster — plus the tags this parser reads structurally: a line starting
+/// with one of these names is recognizable as a tag, however its value
+/// reads, so a malformed first tag with one of them doesn't end a failed
+/// header.
+const STANDARD_TAG_NAMES: [&str; 10] = [
+    "Event", "Site", "Date", "Round", "White", "Black", "Result", "FEN", "SetUp", "Variant",
+];
+
+/// Whether `name` is one of the PGN standard's tag names.
+fn is_standard_tag_name(name: &str) -> bool {
+    STANDARD_TAG_NAMES.contains(&name)
 }
 
 /// Sets the game's field for a tag, or adds it as an ordinary tag, as SCID's
