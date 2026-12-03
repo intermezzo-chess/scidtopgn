@@ -243,6 +243,15 @@ pub enum Error {
         max: usize,
     },
 
+    /// A tag whose name is empty, which a game record can't hold: its
+    /// length byte of 0 would end the record's tags.
+    #[error("A tag with the value {value:?} has an empty name, which can't be stored")]
+    #[non_exhaustive]
+    EmptyTagName {
+        /// The tag's value.
+        value: String,
+    },
+
     /// A database whose game file is closed, because
     /// [`Database::compact_games`](crate::Database::compact_games) replaced
     /// it but couldn't open the new one.
