@@ -666,6 +666,7 @@ impl<'a> PgnParser<'a> {
         let mut variant = None;
         let mut result_tag = None;
         let mut comments = Vec::new();
+        let mut comment_nul_lines = Vec::new();
         self.in_movetext = false;
 
         loop {
@@ -711,8 +712,14 @@ impl<'a> PgnParser<'a> {
                 Some('{') => {
                     // A comment after the tags comes before the first move.
                     // An unterminated one runs to the end of the input, so
-                    // there is nothing after it to read.
-                    if let Ok(comment) = self.read_brace_comment(&mut game) {
+                    // there is nothing after it to read. Its NUL warning
+                    // is recorded only after the FEN tag is checked below,
+                    // in line order; warning here would put it before a
+                    // FEN warning for an earlier line.
+                    if let Ok((comment, nul_line)) = self.read_brace_comment() {
+                        if let Some(line) = nul_line {
+                            comment_nul_lines.push(line);
+                        }
                         comments.push(comment);
                     }
                 }
@@ -749,6 +756,13 @@ impl<'a> PgnParser<'a> {
                 self.warn(&mut game, line, PgnWarningKind::FenEnPassant { square });
             }
             game.start_position = Some(chess);
+        }
+        // The comments above were read before the FEN tag was checked,
+        // so the warnings for NULs in them are recorded only now, among
+        // the FEN warnings in line order, as `warn_not_utf8` assumes
+        // when it places its own warning among them.
+        for line in comment_nul_lines {
+            self.warn_in_line_order(&mut game, line, PgnWarningKind::NulInComment);
         }
 
         let start_idx = game.moves.len();
@@ -802,6 +816,20 @@ impl<'a> PgnParser<'a> {
         }
     }
 
+    /// Records a warning about the current game, among the game's
+    /// others in line order.
+    fn warn_in_line_order(&self, game: &mut Game, line: u32, kind: PgnWarningKind) {
+        let at = game.warnings.partition_point(|w| w.line <= line);
+        game.warnings.insert(
+            at,
+            PgnWarning {
+                game: self.games,
+                line,
+                kind,
+            },
+        );
+    }
+
     /// Records a warning if the game, read from `start` to the current
     /// position, had bytes that weren't valid UTF-8. The warning is placed
     /// among the game's others in line order.
@@ -811,13 +839,7 @@ impl<'a> PgnParser<'a> {
         let Some(&(_, line)) = not_utf8.get(i).filter(|&&(pos, _)| pos < self.pos) else {
             return;
         };
-        let at = game.warnings.partition_point(|w| w.line <= line);
-        let warning = PgnWarning {
-            game: self.games,
-            line,
-            kind: PgnWarningKind::NotUtf8,
-        };
-        game.warnings.insert(at, warning);
+        self.warn_in_line_order(game, line, PgnWarningKind::NotUtf8);
     }
 
     /// Reads a tag pair. Its tokens may be on separate lines.
@@ -895,7 +917,10 @@ impl<'a> PgnParser<'a> {
                     });
                 }
                 '{' => {
-                    let comment = self.read_brace_comment(game)?;
+                    let (comment, nul_line) = self.read_brace_comment()?;
+                    if let Some(line) = nul_line {
+                        self.warn(game, line, PgnWarningKind::NulInComment);
+                    }
                     game.append_comment(&comment);
                 }
                 '$' => {
@@ -1010,7 +1035,11 @@ impl<'a> PgnParser<'a> {
         }
     }
 
-    fn read_brace_comment(&mut self, game: &mut Game) -> Result<String> {
+    /// Reads a brace comment. The comment ends at a NUL, as in SCID,
+    /// and the text after it is dropped. Returns the comment and the
+    /// line of the first NUL in it, if there is one, so the caller can
+    /// record the warning where it belongs in the game's line order.
+    fn read_brace_comment(&mut self) -> Result<(String, Option<u32>)> {
         if self.peek() != Some('{') {
             return Err(self.error("Expected '{'"));
         }
@@ -1022,10 +1051,7 @@ impl<'a> PgnParser<'a> {
             if c == '}' {
                 // Like SCID, line breaks and indentation in a comment
                 // aren't kept.
-                if let Some(line) = nul_line {
-                    self.warn(game, line, PgnWarningKind::NulInComment);
-                }
-                return Ok(single_space(comment_up_to_nul(&comment)));
+                return Ok((single_space(comment_up_to_nul(&comment)), nul_line));
             }
             if c == '\0' && nul_line.is_none() {
                 // The warning names the line the NUL is on, not the line

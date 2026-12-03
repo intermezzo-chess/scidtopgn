@@ -168,6 +168,72 @@ fn test_nul_in_text_before_a_game_warns_in_line_order() {
 }
 
 #[test]
+fn test_nul_in_a_comment_before_the_first_move_warns_in_line_order_with_a_corrected_fen() {
+    // Issue #161, review on #163: a comment after the tags is read
+    // before the FEN tag is checked, so the warning for its NUL must be
+    // recorded after the FEN warning, in line order: the corrected FEN
+    // on line 2, then the NUL on line 3. The byte-input path is the one
+    // the CLI reads.
+    let pgn = b"[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+        ]
+    );
+    assert_eq!(warning_lines(game), [2, 3]);
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("a"));
+
+    // The same input as text warns in the same order.
+    let game = parse_single_game(
+        "[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n1. Kd1 *\n",
+    )
+    .expect("Failed to parse PGN");
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+        ]
+    );
+    assert_eq!(warning_lines(&game), [2, 3]);
+}
+
+#[test]
+fn test_nul_in_a_comment_between_tags_warns_in_line_order_with_a_corrected_fen() {
+    // Issue #161, review on #163: a comment between the tags is ignored,
+    // but the warning for its NUL is still recorded, before the FEN
+    // warning for the later line, in line order.
+    let pgn = b"[Event \"E\"] {a\0b}\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(game), [1, 2]);
+}
+
+#[test]
 fn test_parse_castling() {
     let pgn = r#"[Event "Test"]
 [Site "?"]
