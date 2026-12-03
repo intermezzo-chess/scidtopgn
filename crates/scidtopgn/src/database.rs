@@ -1513,11 +1513,14 @@ impl Database {
     /// [`Error::NameNotFound`] for the first game that refers to a name the
     /// name file doesn't have, [`Error::NameFrequencyOverflow`] if a name
     /// is used more than 16,777,215 times, or [`Error::Io`] if a file can't
-    /// be written or replaced. The counts include logically deleted games
+    /// be written or replaced, or the name or index file is read-only
+    /// or a symbolic link. The counts include logically deleted games
     /// and combine names that read the same. For recovery from an overflow,
     /// see [`flush`](Self::flush).
     ///
-    /// After an error, the database's files are as they were after the
+    /// A read-only or symbolically linked name or index file is refused
+    /// before anything is written, so the database is unchanged then. After
+    /// any other error, the database's files are as they were after the
     /// unwritten changes were written, or before them if those
     /// couldn't be written, unless a file that was moved aside couldn't be
     /// put back; it is then left in the temporary directory. The `Database`
@@ -1545,6 +1548,7 @@ impl Database {
     /// ```
     pub fn compact_names(&mut self) -> Result<()> {
         self.check_writable()?;
+        check_replaceable(&self.path)?;
         self.flush()?;
 
         let mut counted = self.nfile.namebase().clone();
