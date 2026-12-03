@@ -765,6 +765,12 @@ impl Game {
     /// the result on a line of its own. `"` and `\` in tag values are
     /// escaped as `\"` and `\\`.
     ///
+    /// A tag value ends at its line, so each line feed in one, which a
+    /// database can hold, is written as a space. A tag name ends at
+    /// whitespace or `]`, so each of them in a name is written as `_`, and an
+    /// empty name as `_`. Other characters, control characters included, are
+    /// written as stored. The game's tags aren't changed.
+    ///
     /// A brace comment can't hold `}`, and PGN has no escape for it, so each
     /// `{` in a comment is written as `(` and each `}` as `)`, as SCID vs.
     /// PC's PGN window writes them. The comment is read back with those
@@ -987,8 +993,23 @@ fn comment_token(comment: &str) -> String {
 /// A tag pair on its own line, with `"` and `\` in the value escaped as the
 /// PGN standard requires. SCID doesn't read these escapes: it reads `\\` as
 /// two backslashes and ends the value at `\"`.
+///
+/// A database can hold names and values that a tag pair can't, so that
+/// reading them back would skip the game (#153). Each line feed in the value
+/// is written as a space: a value ends at its line, and PGN has no escape for
+/// a line feed. A tag name ends at whitespace or `]`, so each of them in the
+/// name is written as `_`, and an empty name as `_`.
 fn tag_pair(name: &str, value: impl std::fmt::Display) -> String {
-    let value = value.to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let value = value
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', " ");
+    let name = if name.is_empty() {
+        "_".to_string()
+    } else {
+        name.replace(|c: char| c.is_whitespace() || c == ']', "_")
+    };
     format!("[{name} \"{value}\"]\n")
 }
 

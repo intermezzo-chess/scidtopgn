@@ -504,6 +504,148 @@ fn test_comments_with_braces_from_a_record_export_with_parentheses() {
     assert_eq!(reimported.to_pgn(), exported);
 }
 
+/// Each of `game`'s tags, as its name and value.
+fn tag_list(game: &Game) -> Vec<(String, String)> {
+    game.tags
+        .iter()
+        .map(|tag| (tag.name.clone(), tag.value.clone()))
+        .collect()
+}
+
+/// `AB` with `c` at its start, in its middle, and at its end.
+fn around(c: char) -> [String; 3] {
+    [format!("{c}AB"), format!("A{c}B"), format!("AB{c}")]
+}
+
+/// The only game in `pgn`, which must read without warnings.
+fn only_game(pgn: &str) -> Game {
+    let games: Vec<_> = crate::PgnParser::new(pgn).collect();
+    assert_eq!(games.len(), 1, "{pgn:?}");
+    let game = games.into_iter().next().unwrap().unwrap();
+    assert!(game.warnings.is_empty(), "{:?}", game.warnings);
+    game
+}
+
+#[test]
+fn test_tag_values_with_control_characters_import_again() {
+    // Issue #153: a value with a line feed ran over two lines, which lost
+    // the tags before the next tag line, or the whole game if it was the
+    // last tag. Each line feed is exported as a space, and other control
+    // characters as they are (#142).
+    let controls = ('\0'..='\u{1f}')
+        .chain(['\u{7f}'])
+        .chain('\u{80}'..='\u{9f}');
+    for c in controls {
+        for value in around(c) {
+            let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 e5 1-0\n").unwrap();
+            game.white = value.clone();
+            game.black = value.clone();
+            game.event = value.clone();
+            game.site = value.clone();
+            game.round = value.clone();
+            // An ordinary tag, and the game's last tag.
+            game.add_tag("Annotator", &value);
+            game.add_tag("Remark", &value);
+
+            // The database keeps the value.
+            let stored = scid_round_trip(&game);
+            for name in [&stored.white, &stored.black, &stored.event] {
+                assert_eq!(name, &value);
+            }
+            assert_eq!((&stored.site, &stored.round), (&value, &value));
+            assert_eq!(tag_list(&stored), tag_list(&game));
+
+            let exported = stored.to_pgn();
+            let written = value.replace('\n', " ");
+            assert!(
+                exported.contains(&format!("[Event \"{written}\"]\n")),
+                "{exported:?}"
+            );
+            assert_eq!(stored.white, value, "export doesn't change the game");
+
+            let reimported = only_game(&exported);
+            // Import tidies player names, as SCID does.
+            let player = written
+                .trim_start_matches(' ')
+                .trim_end_matches([' ', '\t']);
+            assert_eq!(
+                (reimported.white.as_str(), reimported.black.as_str()),
+                (player, player)
+            );
+            assert_eq!(reimported.event, written);
+            assert_eq!(reimported.site, written);
+            assert_eq!(reimported.round, written);
+            assert_eq!(
+                tag_list(&reimported),
+                [
+                    ("Annotator".to_string(), written.clone()),
+                    ("Remark".to_string(), written.clone()),
+                ]
+            );
+            assert_eq!(moves_and_nags(&reimported), moves_and_nags(&game));
+            assert_eq!(reimported.result, GameResult::White);
+        }
+    }
+}
+
+#[test]
+fn test_tag_names_that_would_end_early_export_with_underscores() {
+    // Issue #153: a tag name ends at whitespace or `]`, so a name with one
+    // lost the whole game when its export was read back.
+    let replaced = [
+        ' ', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{a0}', '\u{2028}', '\u{3000}', ']',
+    ];
+    let kept = [
+        '"', '[', '\\', '{', '}', ';', '%', '\0', '\u{1}', '\u{7f}', 'é',
+    ];
+    for c in replaced.into_iter().chain(kept) {
+        let written = if replaced.contains(&c) { '_' } else { c };
+        for (name, expected) in around(c).into_iter().zip(around(written)) {
+            let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 e5 1-0\n").unwrap();
+            // A tag between others, and the game's last tag.
+            game.add_tag(&name.to_lowercase(), "middle");
+            game.add_tag(&name, "last");
+
+            let stored = scid_round_trip(&game);
+            assert_eq!(tag_list(&stored), tag_list(&game));
+
+            let exported = stored.to_pgn();
+            assert!(
+                exported.contains(&format!("[{expected} \"last\"]\n")),
+                "{exported:?}"
+            );
+            assert_eq!(
+                tag_list(&stored),
+                tag_list(&game),
+                "export doesn't change the game"
+            );
+
+            let reimported = only_game(&exported);
+            assert_eq!(
+                tag_list(&reimported),
+                [
+                    (expected.to_lowercase(), "middle".to_string()),
+                    (expected, "last".to_string()),
+                ]
+            );
+            assert_eq!(moves_and_nags(&reimported), moves_and_nags(&game));
+            assert_eq!(reimported.result, GameResult::White);
+        }
+    }
+}
+
+#[test]
+fn test_an_empty_tag_name_exports_as_an_underscore() {
+    let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 1-0\n").unwrap();
+    game.add_tag("", "v");
+    let exported = game.to_pgn();
+    assert!(exported.contains("[_ \"v\"]\n"), "{exported:?}");
+    assert_eq!(tag_list(&game), [(String::new(), "v".to_string())]);
+    let reimported = only_game(&exported);
+    assert_eq!(tag_list(&reimported), [("_".to_string(), "v".to_string())]);
+    assert_eq!(reimported.result, GameResult::White);
+}
+
 #[test]
 fn test_comments_keep_their_whitespace_in_the_database() {
     let mut game = crate::parse_single_game("[Event \"x\"]\n\n1. e4 e5 *\n").unwrap();
