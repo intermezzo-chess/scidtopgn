@@ -463,6 +463,8 @@ impl Database {
     /// 131,071 bytes, the most the index can record,
     /// [`Error::TagTooLong`] if a tag's value is longer than 255 bytes,
     /// [`Error::EmptyTagName`] if a tag's name is empty,
+    /// [`Error::TooManyTags`] if [`Game::tags`] has more than
+    /// [`MAX_TAGS`](crate::MAX_TAGS) names, which SCID can't read,
     /// [`Error::IndexFull`], [`Error::NameBaseFull`], or
     /// [`Error::GameFileFull`] if the database can't hold another game,
     /// name, or record, [`Error::InvalidMove`] or
@@ -631,7 +633,8 @@ impl Database {
     ///
     /// Returns [`Error::GameNotFound`] if there is no such game, and
     /// otherwise the same errors as [`add_game`](Self::add_game), such as
-    /// [`Error::TagTooLong`] and [`Error::EmptyTagName`]. After an
+    /// [`Error::TagTooLong`], [`Error::EmptyTagName`], and
+    /// [`Error::TooManyTags`]. After an
     /// error, the game's index entry and the name frequencies are unchanged,
     /// though a new name or the new record may stay in the files unused.
     ///
@@ -1022,8 +1025,22 @@ impl Database {
     /// would split.
     ///
     /// An empty name is rejected: SCID writes it as a length of 0, which
-    /// ends the tags, so the record can't be read back (#169).
+    /// ends the tags, so the record can't be read back (#169). So are tags
+    /// of more than [`MAX_TAGS`](crate::MAX_TAGS) names, which SCID crashes
+    /// reading (#155). Names are counted as SCID reads them back: cut, and
+    /// once each, since a tag with an earlier name replaces its value.
     fn encode_tags(&self, buf: &mut ByteBuffer, game: &Game) -> Result<()> {
+        let names: std::collections::HashSet<&str> = game
+            .tags
+            .iter()
+            .map(|tag| stored_tag_name(&tag.name))
+            .collect();
+        if names.len() > crate::MAX_TAGS {
+            return Err(Error::TooManyTags {
+                count: names.len(),
+                max: crate::MAX_TAGS,
+            });
+        }
         for tag in &game.tags {
             if tag.name.is_empty() {
                 return Err(Error::EmptyTagName {
@@ -1040,11 +1057,9 @@ impl Database {
             if let Some(code) = crate::game::common_tag_code(&tag.name) {
                 buf.put_byte(code);
             } else {
-                let len = tag
-                    .name
-                    .floor_char_boundary(crate::game::MAX_TAG_LEN as usize);
-                buf.put_byte(len as u8);
-                buf.put_fixed_string(&tag.name, len);
+                let name = stored_tag_name(&tag.name);
+                buf.put_byte(name.len() as u8);
+                buf.put_fixed_string(name, name.len());
             }
             buf.put_byte(tag.value.len() as u8);
             buf.put_fixed_string(&tag.value, tag.value.len());
@@ -1765,6 +1780,13 @@ impl MoveSummary {
         entry.set_comment_count(count(self.comments));
         entry.set_nag_count(count(self.nags));
     }
+}
+
+/// A tag's name as a game record stores it: cut to
+/// [`MAX_TAG_LEN`](crate::game::MAX_TAG_LEN) bytes, as SCID's `AddPgnTag`
+/// cuts it, but before a character the cut would split.
+fn stored_tag_name(name: &str) -> &str {
+    &name[..name.floor_char_boundary(crate::game::MAX_TAG_LEN as usize)]
 }
 
 /// Returns the kind and ID of each of the five names `entry` refers to.

@@ -76,7 +76,7 @@ SCID can also keep a `.stc` file, a cache of its opening tree, which isn't neede
 | Record offset | 4,294,967,295 | 4 bytes |
 | Tag name | 240 bytes | [Higher bytes are codes](SG4_FORMAT.md#tags) |
 | Tag value | 255 bytes | 1-byte length. SCID 4.26 [can't read 255 safely](SG4_FORMAT.md#tags) |
-| Tag names of a game | 40 | Besides tags with fields of their own. SCID's limit: a later tag with one of those names replaces its value, and a 41st name overruns 4.26's array, which [crashed the builds tried](SG4_FORMAT.md#tags). The record can have more |
+| Tag names of a game | 40 | Besides tags with fields of their own. SCID's limit: a later tag with one of those names replaces its value, and a 41st name overruns 4.26's array, which [crashed the builds tried](SG4_FORMAT.md#tags). The record can have more. scidtopgn reads them, but doesn't write them |
 | Year in the index | 2047 | 11 bits |
 | Event date in the index | 3 years from the game's year | [3 bits](SI4_FORMAT.md#dates-and-event-dates) |
 | Rating | 4,095 | 12 bits. SCID reads more than 4,000 as 4,000, and its PGN import stores at most that |

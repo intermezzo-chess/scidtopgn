@@ -243,6 +243,19 @@ pub enum Error {
         max: usize,
     },
 
+    /// A game with tags of more names than a game record can hold besides
+    /// those with fields of their own, [`MAX_TAGS`](crate::MAX_TAGS). SCID
+    /// crashes reading such a record.
+    #[error("Game has tags of {count} names; at most {max} fit")]
+    #[non_exhaustive]
+    TooManyTags {
+        /// The number of names, counted as they are stored: a name that
+        /// appears twice counts once, and names are cut to 240 bytes.
+        count: usize,
+        /// The most names a record can hold.
+        max: usize,
+    },
+
     /// A tag whose name is empty, which a game record can't hold: its
     /// length byte of 0 would end the record's tags.
     #[error("A tag with the value {value:?} has an empty name, which can't be stored")]

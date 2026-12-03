@@ -18,7 +18,7 @@ use shakmaty::{Bitboard, CastlingSide, Chess, Color, File, Move, Position, Rank,
 
 use crate::common::{GameResult, RatingType};
 use crate::error::{Error, Result};
-use crate::game::{AddedNag, Game, Marker, MoveNode, MAX_NAGS, MAX_TAG_VALUE_LEN};
+use crate::game::{AddedNag, Game, Marker, MoveNode, MAX_NAGS, MAX_TAGS, MAX_TAG_VALUE_LEN};
 use crate::index::MAX_ELO;
 use crate::mov::GameMove;
 use crate::pgn_input::PgnInput;
@@ -139,6 +139,14 @@ pub enum PgnWarningKind {
         /// The NAG dropped.
         nag: u8,
     },
+    /// A tag with a new name once the game has tags of [`MAX_TAGS`] names
+    /// besides those with fields of their own, the most SCID holds. It is
+    /// dropped. A tag with one of those names still replaces its value,
+    /// without a warning.
+    TooManyTags {
+        /// The tag's name.
+        name: String,
+    },
 }
 
 /// Describes the problem in a phrase, such as `skipped unknown text "zz"`.
@@ -180,6 +188,10 @@ impl fmt::Display for PgnWarningKind {
             Self::LongTagValue { name, length } => write!(
                 f,
                 "dropped tag {name:?} because its value is {length} bytes, more than {MAX_TAG_VALUE_LEN}"
+            ),
+            Self::TooManyTags { name } => write!(
+                f,
+                "dropped tag {name:?} because a game keeps at most {MAX_TAGS} tags besides those SCID stores in its index"
             ),
             Self::NotUtf8 => write!(f, "read text that isn't UTF-8 as Windows-1252"),
             Self::ResultInVariation { result } => {
@@ -1253,7 +1265,9 @@ fn is_standard_tag_name(name: &str) -> bool {
 }
 
 /// Sets the game's field for a tag, or adds it as an ordinary tag, as SCID's
-/// `ExtractPgnTag` does. Returns a warning for a rating that is too large.
+/// `ExtractPgnTag` does. Returns a warning for a rating that is too large,
+/// and for an ordinary tag with a new name once the game has tags of
+/// [`MAX_TAGS`] names, which is dropped. SCID crashes at such a tag.
 fn apply_tag(game: &mut Game, name: &str, value: String) -> Option<PgnWarningKind> {
     match name {
         "Event" => game.event = value,
@@ -1305,6 +1319,11 @@ fn apply_tag(game: &mut Game, name: &str, value: String) -> Option<PgnWarningKin
                     *kind = rating_type;
                     return set_rating(elo, name, &value);
                 }
+            }
+            if game.tags.len() >= MAX_TAGS && game.find_tag(name).is_none() {
+                return Some(PgnWarningKind::TooManyTags {
+                    name: name.to_string(),
+                });
             }
             game.add_tag(name, &value);
         }
