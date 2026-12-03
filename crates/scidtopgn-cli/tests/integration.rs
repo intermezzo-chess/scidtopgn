@@ -1037,6 +1037,30 @@ fn test_cli_import_keeps_text_before_games() {
 }
 
 #[test]
+fn test_cli_export_of_a_comment_with_braces_imports_again() {
+    let pgn = "a } 1-0 {b\n\n[Event \"A\"]\n[Result \"*\"]\n\n1. e4 *\n\n\
+               [Event \"B\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n";
+    let export = |db: &Path| {
+        let output = cli().arg(db).output().expect("Failed to run CLI");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).expect("PGN should be UTF-8")
+    };
+
+    let first = TempDir::new().expect("Failed to create temp dir");
+    let (db_path, _) = import_pgn(first.path(), pgn);
+    let exported = export(&db_path);
+    assert!(exported.contains("{a ) 1-0 (b} 1. e4\n*\n"), "{exported}");
+
+    // The export imports without warnings, as the same games.
+    let second = TempDir::new().expect("Failed to create temp dir");
+    let (db_path, stderr) = import_pgn(second.path(), &exported);
+    assert!(!stderr.contains("Warning"), "{stderr}");
+    assert!(stderr.contains("2 games imported, 0 skipped"), "{stderr}");
+    assert_eq!(imported_events(&db_path), ["A", "B"]);
+    assert_eq!(export(&db_path), exported);
+}
+
+#[test]
 fn test_cli_import_accepts_tag_pairs_across_lines() {
     let temp = TempDir::new().expect("Failed to create temp dir");
     let pgn_path = temp.path().join("split.pgn");
@@ -3196,4 +3220,159 @@ fn test_cli_rejects_bad_search_options() {
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(stderr.contains(message), "{args:?}: {stderr}");
     }
+}
+
+#[test]
+fn test_cli_append_recounts_a_stale_frequency_at_the_limit() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let clean = temp.path().join("clean");
+    let pgn = temp.path().join("one.pgn");
+    let game =
+        "[Event \"E\"]\n[Site \"S\"]\n[White \"A\"]\n[Black \"B\"]\n[Round \"1\"]\n\n1. e4 *\n";
+    std::fs::write(&pgn, game).unwrap();
+    let import = |input: &Path, output: &Path| {
+        let result = cli()
+            .arg("import")
+            .arg(input)
+            .arg("-o")
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    import(&pgn, &path);
+    // #156's one-game reproduction: every field fits individually, but
+    // adding one to the event's stored count used to corrupt the file.
+    let mut names = b"Scid.sn\0".to_vec();
+    names.extend([0; 4]);
+    for n in [2u32, 1, 1, 1, 1, 0xFF_FFFF, 1, 1] {
+        names.extend_from_slice(&n.to_be_bytes()[1..]);
+    }
+    names.extend_from_slice(b"\0\0\x01\x01A\0\x01\x01\x01\0B");
+    names.extend_from_slice(b"\0\0\xff\xff\xff\x01E");
+    names.extend_from_slice(b"\0\0\x01\x01S\0\0\x01\x011");
+    std::fs::write(path.with_extension("sn4"), &names).unwrap();
+    let before = database_bytes(&path);
+    assert!(cli().arg("info").arg(&path).status().unwrap().success());
+    assert_eq!(
+        database_bytes(&path),
+        before,
+        "reading must not repair counts"
+    );
+    import(&pgn, &path);
+    std::fs::write(&pgn, game.repeat(2)).unwrap();
+    import(&pgn, &clean);
+    assert_eq!(database_bytes(&path), database_bytes(&clean));
+    let mut db = scidtopgn::Database::open(&path).unwrap();
+    assert_eq!(db.num_games(), 2);
+    assert_eq!(
+        db.get_game(0).unwrap().to_pgn(),
+        db.get_game(1).unwrap().to_pgn()
+    );
+}
+
+#[test]
+fn test_cli_frequency_overflow_discards_the_batch_after_records_reach_disk() {
+    use std::hash::{DefaultHasher, Hasher};
+    use std::io::{Read, Write};
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let input = temp.path().join("input.pgn");
+    let game = "[White \"A\"]\n[Black \"A\"]\n\n1. e4 *\n\n";
+    let mut db = scidtopgn::Database::create(&path).unwrap();
+    db.add_game(&scidtopgn::parse_single_game(game).unwrap())
+        .unwrap();
+    db.close().unwrap();
+
+    // Repeat one valid index entry, sharing its game record. The real recount
+    // sees 16,777,214 uses of A without a huge PGN or game file.
+    let count = 8_388_607u32;
+    let mut index = std::fs::read(path.with_extension("si4")).unwrap();
+    index[14..17].copy_from_slice(&count.to_be_bytes()[1..]);
+    let entry = &index[INDEX_HEADER_SIZE..];
+    let chunk = entry.repeat(4096);
+    let mut file = std::fs::File::create(path.with_extension("si4")).unwrap();
+    file.write_all(&index[..INDEX_HEADER_SIZE]).unwrap();
+    for _ in 0..count / 4096 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.write_all(&chunk[..count as usize % 4096 * INDEX_ENTRY_SIZE])
+        .unwrap();
+    drop(file);
+    std::fs::write(path.with_extension("stc"), "cache").unwrap();
+
+    // Stream checksums so the test doesn't also hold the large index in memory.
+    let fingerprints = || {
+        ["si4", "sn4", "sg4", "stc"].map(|ext| {
+            let mut file = std::fs::File::open(path.with_extension(ext)).unwrap();
+            let size = file.metadata().unwrap().len();
+            let mut hash = DefaultHasher::new();
+            let mut buffer = [0; 65536];
+            loop {
+                let read = file.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                hash.write(&buffer[..read]);
+            }
+            (size, hash.finish())
+        })
+    };
+    let before = fingerprints();
+    let accepted = format!(
+        "[White \"B\"]\n[Black \"C\"]\n\n1. d4 {{{}}} *\n\n",
+        "x".repeat(10_000)
+    )
+    .repeat(20);
+    std::fs::write(&input, format!("{accepted}{game}")).unwrap();
+    for policy in ["skip", "abort"] {
+        let result = cli()
+            .arg("import")
+            .arg(&input)
+            .arg("-o")
+            .arg(&path)
+            .args(["--on-error", policy])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{policy}: {stderr}");
+        assert!(stderr.contains("PGN game 21"), "{policy}: {stderr}");
+        assert!(
+            stderr.contains("frequency exceeds 16,777,215"),
+            "{policy}: {stderr}"
+        );
+        assert_eq!(
+            fingerprints(),
+            before,
+            "{policy}: the whole batch is discarded"
+        );
+    }
+    // The accepted prefix really produces more than one 128 KiB game-file
+    // block, so the failing imports must roll back records already on disk.
+    let control = temp.path().join("control");
+    std::fs::write(&input, accepted).unwrap();
+    let result = cli()
+        .arg("import")
+        .arg(&input)
+        .arg("-o")
+        .arg(&control)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        std::fs::metadata(control.with_extension("sg4"))
+            .unwrap()
+            .len()
+            > 131_072
+    );
 }
