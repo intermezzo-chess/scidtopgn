@@ -7,14 +7,17 @@ use crate::gfile::GF_BLOCKSIZE;
 use crate::namebase::NameType;
 
 /// Two neighbouring names of a kind that the name file stores in an order
-/// SCID vs. PC doesn't accept. scidtopgn reads them, and puts the names in
-/// order when it writes the name file.
+/// that makes SCID vs. PC refuse the database, or fail to find names in it.
+/// scidtopgn reads them, and puts the names in order when it writes the
+/// name file.
 ///
-/// SCID compares each name only with the name stored before it, and only
-/// if both start with the same byte: by first byte as an unsigned number,
-/// then by bytes as signed numbers, with a 0 after the last byte of each
-/// name. The comparison is of the bytes the file stores, so a name stored
-/// once as Latin-1 and once as UTF-8 isn't stored twice.
+/// Names are in order by first byte as an unsigned number, then by bytes as
+/// signed numbers, with a 0 after the last byte of each name. SCID refuses
+/// a database only for two neighbouring names with the same first byte
+/// that break this order or are the same. Names with different first bytes
+/// out of order are a [`NameOrderKind::FirstByte`] problem. The comparison
+/// is of the bytes the file stores, so a name stored once as Latin-1 and
+/// once as UTF-8 isn't stored twice.
 ///
 /// [`Database::name_order_problems`](crate::Database::name_order_problems)
 /// lists them.

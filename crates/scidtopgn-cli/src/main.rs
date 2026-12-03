@@ -572,7 +572,7 @@ fn validate_command(args: &ValidateArgs, reporter: &Reporter) -> Result<ExitCode
             name_problems += 1;
             "SCID can't open the database"
         } else {
-            "SCID can fail to find names in it"
+            "SCID can fail to find names in the database"
         };
         reporter.warn(format_args!("{problem}, so {effect}"));
     }

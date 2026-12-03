@@ -323,6 +323,8 @@ const ENTRY_OFFSET: usize = 0;
 // entry's round ID, and of the ID's low 16 bits.
 const ENTRY_ROUND_HIGH: usize = 14;
 const ENTRY_ROUND_LOW: usize = 19;
+// Byte offset of the low 16 bits of an index entry's White name ID.
+const ENTRY_WHITE_LOW: usize = 10;
 
 /// The position of entry `n`, counting from 0, in an index file.
 fn entry_pos(n: u32) -> usize {
@@ -3512,7 +3514,7 @@ fn test_cli_validate_reports_names_scid_refuses() {
         "firstbyte",
         &[b"B", b"A"],
         Some(
-            r#"player name "A" comes after "B", which starts with a higher byte, so SCID can fail to find names in it"#
+            r#"player name "A" comes after "B", which starts with a higher byte, so SCID can fail to find names in the database"#
                 .to_owned(),
         ),
         false,
@@ -3545,7 +3547,7 @@ fn test_cli_validate_reports_name_ids_without_names() {
     // Game 2's White and game 4's round have IDs no name has.
     let si4 = db.with_extension("si4");
     let mut index = std::fs::read(&si4).expect("Failed to read index");
-    let white = entry_pos(1) + 10;
+    let white = entry_pos(1) + ENTRY_WHITE_LOW;
     index[white..white + 2].copy_from_slice(&900u16.to_be_bytes());
     let round = entry_pos(3) + ENTRY_ROUND_LOW;
     index[round..round + 2].copy_from_slice(&700u16.to_be_bytes());
