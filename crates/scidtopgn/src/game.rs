@@ -14,8 +14,12 @@ use crate::pgn::PgnWarning;
 use crate::position::{chess_from_fen, fen, ScidPosition};
 use crate::Date;
 
-/// The most tags a [`Game`] keeps besides the ones it has fields for.
-/// [`Game::add_tag`] drops new tags past it.
+/// The most tag names a game record can hold besides those of the tags with
+/// fields of their own, as in SCID, which crashes reading a record with
+/// more. PGN import drops a tag with a new name past it, with a
+/// [`PgnWarningKind::TooManyTags`](crate::PgnWarningKind::TooManyTags)
+/// warning, and [`Database::add_game`](crate::Database::add_game) rejects a
+/// game with more.
 pub const MAX_TAGS: usize = 40;
 /// The longest tag name a game record stores, in bytes. Bytes above it in a
 /// record's tags stand for common tags or the event date.
@@ -245,7 +249,10 @@ pub struct Game {
     /// variations, and annotations are added after while a game is built.
     pub(crate) current_move: Option<usize>,
     /// The tags that have no field of their own, in the order they were
-    /// read, up to [`MAX_TAGS`].
+    /// read. PGN import keeps tags of at most [`MAX_TAGS`] names. A game
+    /// read from a database keeps every tag of its record, even past
+    /// `MAX_TAGS`, but a game with more than `MAX_TAGS` names can't be
+    /// stored.
     pub tags: Vec<Tag>,
     /// The position the game starts from, or `None` for the standard
     /// starting position.
@@ -315,7 +322,8 @@ impl Game {
     }
 
     /// Sets tag `name` to `value`, replacing its value if it is already
-    /// present. A new tag is dropped if there are already [`MAX_TAGS`].
+    /// present, and adding the tag otherwise. It doesn't check
+    /// [`MAX_TAGS`]: a game with tags of more names can't be stored.
     pub fn add_tag(&mut self, name: &str, value: &str) {
         for tag in &mut self.tags {
             if tag.name == name {
@@ -323,12 +331,10 @@ impl Game {
                 return;
             }
         }
-        if self.tags.len() < MAX_TAGS {
-            self.tags.push(Tag {
-                name: name.to_string(),
-                value: value.to_string(),
-            });
-        }
+        self.tags.push(Tag {
+            name: name.to_string(),
+            value: value.to_string(),
+        });
     }
 
     /// Returns the value of tag `name` from [`tags`](Self::tags), if present.
@@ -1119,6 +1125,20 @@ mod tests {
     }
 
     #[test]
+    fn test_add_tag_adds_past_max_tags() {
+        // #155: the limit is checked by PGN import and when a game is stored,
+        // so a tag past it isn't lost silently.
+        let mut game = Game::new();
+        for i in 0..=MAX_TAGS {
+            game.add_tag(&format!("T{i:02}"), "v");
+        }
+        assert_eq!(game.tags.len(), MAX_TAGS + 1);
+        game.add_tag("T40", "again");
+        assert_eq!(game.tags.len(), MAX_TAGS + 1);
+        assert_eq!(game.find_tag("T40"), Some(&"again".to_string()));
+    }
+
+    #[test]
     fn test_defaults() {
         let game = Game::default();
         assert_eq!(game.event, "?");
@@ -1304,6 +1324,28 @@ mod tests {
         let game = decode_record(&record, GAME_DECODE_COMMENTS);
         assert_eq!(game.event_date, None);
         assert_eq!(game.moves[1].san, "e4");
+    }
+
+    #[test]
+    fn test_decode_keeps_every_tag_of_a_record() {
+        // #155: a record with tags of 41 names, as the format probe
+        // `manytags` writes, which SCID crashes reading. All are kept, and
+        // exported. A later tag with an earlier name replaces its value.
+        for count in [MAX_TAGS, MAX_TAGS + 1] {
+            let mut tags = Vec::new();
+            for i in 0..count {
+                tags.push(3);
+                tags.extend(format!("T{i:02}").bytes());
+                tags.extend(b"\x01v");
+            }
+            tags.extend(b"\x03T00\x01w");
+            let game = decode_record(&record_with_tags(&tags), GAME_DECODE_ALL);
+            assert_eq!(game.tags.len(), count);
+            assert_eq!(game.find_tag("T00"), Some(&"w".to_string()));
+            let last = format!("T{:02}", count - 1);
+            assert_eq!(game.find_tag(&last), Some(&"v".to_string()));
+            assert_eq!(game.to_pgn().matches("\n[T").count(), count);
+        }
     }
 
     #[test]

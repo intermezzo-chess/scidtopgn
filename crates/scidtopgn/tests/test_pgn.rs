@@ -1952,6 +1952,120 @@ fn test_tag_lengths_count_the_utf8_stored() {
     }));
 }
 
+/// A game whose tags are `Event` on line 1, then `tags`, one a line from
+/// line 2, and whose only move is `e4`.
+fn game_with_tag_lines(tags: &[String]) -> Game {
+    let pgn = format!("[Event \"x\"]\n{}\n\n1. e4 *\n", tags.join("\n"));
+    parse_single_game(&pgn).unwrap()
+}
+
+/// `count` tags named `T00`, `T01`, and so on, with the value `v`.
+fn numbered_tags(count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("[T{i:02} \"v\"]")).collect()
+}
+
+#[test]
+fn test_a_game_keeps_tags_of_40_names() {
+    let game = game_with_tag_lines(&numbered_tags(40));
+    assert_eq!(game.tags.len(), 40);
+    assert!(game.warnings.is_empty());
+}
+
+#[test]
+fn test_a_tag_with_a_41st_name_is_dropped_with_a_warning() {
+    // #155: SCID crashes at the 41st name, and scidtopgn dropped it silently.
+    let mut tags = numbered_tags(41);
+    tags.push("[T40 \"again\"]".to_string());
+    tags.push("[Last \"v\"]".to_string());
+    let game = game_with_tag_lines(&tags);
+    let expected: Vec<String> = (0..40).map(|i| format!("T{i:02}")).collect();
+    assert_eq!(tag_names(&game), expected);
+    let dropped = |name: &str| PgnWarningKind::TooManyTags {
+        name: name.to_string(),
+    };
+    let warnings: Vec<(u32, PgnWarningKind)> = game
+        .warnings
+        .iter()
+        .map(|w| (w.line, w.kind.clone()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (42, dropped("T40")),
+            (43, dropped("T40")),
+            (44, dropped("Last"))
+        ]
+    );
+    assert_eq!(
+        game.warnings[0].to_string(),
+        "PGN game 1, line 42: dropped tag \"T40\" because a game keeps at most 40 tags besides those SCID stores in its index"
+    );
+    assert_eq!(game.to_pgn().matches("\n[T").count(), 40);
+}
+
+#[test]
+fn test_a_repeated_tag_replaces_its_value_at_the_limit() {
+    let mut tags = numbered_tags(40);
+    tags.push("[T00 \"first\"]".to_string());
+    tags.push("[T39 \"last\"]".to_string());
+    let game = game_with_tag_lines(&tags);
+    assert_eq!(game.tags.len(), 40);
+    assert_eq!(game.find_tag("T00").map(String::as_str), Some("first"));
+    assert_eq!(game.find_tag("T39").map(String::as_str), Some("last"));
+    assert!(game.warnings.is_empty());
+}
+
+#[test]
+fn test_tags_kept_elsewhere_or_dropped_dont_count_toward_the_limit() {
+    // Tags with fields of their own, FEN, the first rating tag with a
+    // rating, and tags dropped for their length aren't in `Game::tags`.
+    let fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
+    let mut tags = numbered_tags(40);
+    tags.extend(
+        [
+            "[Site \"s\"]",
+            "[Date \"2024.01.02\"]",
+            "[Round \"1\"]",
+            "[White \"w\"]",
+            "[Black \"b\"]",
+            "[Result \"*\"]",
+            "[ECO \"A00\"]",
+            "[EventDate \"2024.01.01\"]",
+            "[WhiteElo \"2000\"]",
+            "[BlackUSCF \"2100\"]",
+        ]
+        .map(String::from),
+    );
+    tags.push(format!("[FEN \"{fen}\"]"));
+    tags.push(format!("[Long \"{}\"]", "a".repeat(256)));
+    tags.push("[SetUp \"1\"]".to_string());
+    let pgn = format!("[Event \"x\"]\n{}\n\n1. Kd2 *\n", tags.join("\n"));
+    let game = parse_single_game(&pgn).unwrap();
+    assert_eq!(game.tags.len(), 40);
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::LongTagValue {
+                name: "Long".to_string(),
+                length: 256,
+            },
+            PgnWarningKind::TooManyTags {
+                name: "SetUp".to_string(),
+            },
+        ]
+    );
+    // Dropping SetUp leaves the start position, which FEN sets on its own.
+    assert_eq!(
+        game.start_position
+            .as_ref()
+            .map(|p| Fen::from_position(p, EnPassantMode::Legal).to_string()),
+        Some(fen.to_string())
+    );
+    assert_eq!(game.white_elo, Some(2000));
+    assert_eq!(game.black_elo, Some(2100));
+    assert_eq!(game.black_rating_type, RatingType::Uscf);
+}
+
 /// Each player's rating and its kind.
 fn ratings(game: &Game) -> [Option<(u16, RatingType)>; 2] {
     [

@@ -1860,6 +1860,95 @@ fn test_update_game_with_an_empty_tag_name_changes_nothing() {
     assert_eq!(database_bytes(&path), before);
 }
 
+/// A game with tags named `T00`, `T01`, and so on, up to `count` of them.
+fn game_with_numbered_tags(count: usize) -> Game {
+    let names: Vec<String> = (0..count).map(|i| format!("T{i:02}")).collect();
+    let tags: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "v")).collect();
+    game_with_tags(&tags)
+}
+
+#[test]
+fn test_add_game_stores_tags_of_up_to_40_names() {
+    // #155: SCID crashes reading a record with tags of 41 names.
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("many_tags");
+    Database::create(&path).unwrap().close().unwrap();
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    match db.add_game(&game_with_numbered_tags(crate::MAX_TAGS + 1)) {
+        Err(Error::TooManyTags { count: 41, max: 40 }) => {}
+        other => panic!("expected a too many tags error, got {other:?}"),
+    }
+    assert_eq!(db.num_games(), 0);
+    assert!(all_names(&db).iter().all(Vec::is_empty));
+    db.close().unwrap();
+    assert_eq!(database_bytes(&path), before);
+
+    let game = game_with_numbered_tags(crate::MAX_TAGS);
+    let stored = scid_round_trip(&game);
+    assert_eq!(tag_list(&stored), tag_list(&game));
+}
+
+#[test]
+fn test_tag_names_are_counted_as_stored() {
+    // A name that appears twice in `Game::tags` is stored twice, and read
+    // back as one tag, with the later value. Two names that differ only
+    // after their first 240 bytes are stored as the same name.
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS);
+    game.tags.push(crate::Tag {
+        name: "T00".to_string(),
+        value: "again".to_string(),
+    });
+    let stored = scid_round_trip(&game);
+    assert_eq!(stored.tags.len(), crate::MAX_TAGS);
+    assert_eq!(stored.find_tag("T00").map(String::as_str), Some("again"));
+
+    let long = |end: &str| "n".repeat(240) + end;
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS - 1);
+    game.add_tag(&long("a"), "1");
+    game.add_tag(&long("b"), "2");
+    assert_eq!(game.tags.len(), crate::MAX_TAGS + 1);
+    let stored = scid_round_trip(&game);
+    assert_eq!(stored.tags.len(), crate::MAX_TAGS);
+    assert_eq!(stored.find_tag(&long("")).map(String::as_str), Some("2"));
+
+    game.add_tag("Another", "v");
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut db = Database::create(temp.path().join("cut_names")).unwrap();
+    assert!(matches!(
+        db.add_game(&game),
+        Err(Error::TooManyTags { count: 41, max: 40 })
+    ));
+    assert_eq!(db.num_games(), 0);
+}
+
+#[test]
+fn test_update_game_with_tags_of_41_names_changes_nothing() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    let entry = entry_bytes(&db, 0);
+    let names = all_names(&db);
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS + 1);
+    game.white = "A new player".to_string();
+    assert!(matches!(
+        db.update_game(0, &game),
+        Err(Error::TooManyTags { count: 41, max: 40 })
+    ));
+    assert_eq!(entry_bytes(&db, 0), entry);
+    assert_eq!(all_names(&db), names);
+    db.close().unwrap();
+    assert_eq!(database_bytes(&path), before);
+
+    let mut db = Database::open(&path).unwrap();
+    let game = game_with_numbered_tags(crate::MAX_TAGS);
+    db.update_game(0, &game).unwrap();
+    assert_eq!(tag_list(&db.get_game(0).unwrap()), tag_list(&game));
+}
+
 #[test]
 fn test_tag_names_longer_than_240_bytes_are_cut() {
     let n = |len| "n".repeat(len);
