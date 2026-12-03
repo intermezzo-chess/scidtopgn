@@ -1,6 +1,8 @@
 //! [`Game`], a chess game with its tags and its tree of moves, and how it is
 //! decoded from a SCID game record.
 
+use std::collections::HashMap;
+
 use shakmaty::{Chess, Color, Position};
 
 use crate::bytebuf::ByteBuffer;
@@ -406,6 +408,25 @@ impl Game {
     ///
     /// Returns [`Error::CorruptGame`] if the record is damaged.
     pub(crate) fn decode_tags(&mut self, buf: &mut ByteBuffer, store_tags: bool) -> Result<()> {
+        // Each name's index in `tags`. A record has no limit on its tags, so
+        // looking a name up in `tags` for each tag would take quadratic time.
+        let mut indexes: HashMap<String, usize> = HashMap::new();
+        if store_tags {
+            for (i, tag) in self.tags.iter().enumerate() {
+                indexes.entry(tag.name.clone()).or_insert(i);
+            }
+        }
+        let mut store = |tags: &mut Vec<Tag>, name: &str, value: String| {
+            if let Some(&i) = indexes.get(name) {
+                tags[i].value = value;
+            } else {
+                indexes.insert(name.to_string(), tags.len());
+                tags.push(Tag {
+                    name: name.to_string(),
+                    value,
+                });
+            }
+        };
         let mut b = buf.get_byte()?;
 
         while b != 0 {
@@ -428,11 +449,11 @@ impl Game {
                 if tag_idx < COMMON_TAGS.len() {
                     let tag_name = COMMON_TAGS[tag_idx];
                     if !tag_name.is_empty() {
-                        if store_tags {
-                            self.add_tag(tag_name, &value);
-                        }
                         if tag_name == "EventDate" {
                             self.event_date = Some(Date::from_string(&value));
+                        }
+                        if store_tags {
+                            store(&mut self.tags, tag_name, value);
                         }
                     }
                 }
@@ -441,7 +462,7 @@ impl Game {
                 let val_len = buf.get_byte()?;
                 let value = buf.get_fixed_string(val_len as usize)?;
                 if store_tags {
-                    self.add_tag(&tag_name, &value);
+                    store(&mut self.tags, &tag_name, value);
                 }
             }
             b = buf.get_byte()?;
