@@ -624,6 +624,22 @@ fn test_compacting_a_read_only_database_changes_nothing() {
     assert_eq!(files_in(temp.path()), database_files("five"));
 }
 
+/// A database with an unused name and a deleted game, saved and reopened,
+/// so compacting it still rewrites its files but nothing is pending:
+/// `flush()` returns immediately then, and only the compaction itself
+/// would replace a protected file.
+fn saved_and_reopened_with_work_to_compact(dir: &Path) -> (PathBuf, Database) {
+    let path = five_with_deleted(dir, &[1]);
+    let mut db = Database::open(&path).unwrap();
+    // Game 0's White is used only by game 0, so updating it leaves the
+    // old name unused; game 1 is deleted, so compacting the games rewrites
+    // the files too.
+    db.update_game(0, &parse_single_game(NEW_GAME).unwrap())
+        .unwrap();
+    db.close().unwrap();
+    (path.clone(), Database::open(&path).unwrap())
+}
+
 #[test]
 fn test_compaction_refuses_a_read_only_name_or_index_file() {
     for ext in ["si4", "sn4"] {
@@ -661,6 +677,42 @@ fn test_compaction_refuses_a_read_only_name_or_index_file() {
         assert_eq!(db.get_game(0).unwrap().white, "Kasparov, Garry");
         db.compact_games().unwrap();
         assert_eq!(db.num_games(), 4);
+
+        // Without pending changes, the same protection must still be
+        // refused: flush() returns immediately then, so the compaction
+        // itself would replace the protected file.
+        let temp = tempfile::TempDir::new().unwrap();
+        let (path, mut db) = saved_and_reopened_with_work_to_compact(temp.path());
+        let before = database_bytes(&path);
+        let files = files_in(temp.path());
+
+        let file = path.with_extension(ext);
+        let original = std::fs::metadata(&file).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&file, read_only).unwrap();
+
+        for compact in [Database::compact_games, Database::compact_names] {
+            let err = compact(&mut db).unwrap_err();
+            match &err {
+                Error::Io(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{err:?}")
+                }
+                other => panic!("unexpected error: {other}"),
+            }
+            let message = err.to_string();
+            assert!(message.contains(&format!("five.{ext}")), "{message}");
+            assert!(message.contains("read-only"), "{message}");
+        }
+        assert_eq!(database_bytes(&path), before);
+        assert_eq!(files_in(temp.path()), files);
+
+        // Compaction succeeds once the file can be replaced.
+        std::fs::set_permissions(&file, original).unwrap();
+        db.compact_names().unwrap();
+        assert_eq!(db.get_game(0).unwrap().white, "Kasparov, Garry");
+        db.compact_games().unwrap();
+        assert_eq!(db.num_games(), 4);
     }
 }
 
@@ -684,6 +736,36 @@ fn test_compaction_refuses_a_linked_name_or_index_file() {
         for compact in [Database::compact_games, Database::compact_names] {
             let err = compact(&mut db).unwrap_err();
             assert!(matches!(err, Error::Io(_)), "{err:?}");
+            let message = err.to_string();
+            assert!(message.contains(&format!("five.{ext}")), "{message}");
+            assert!(message.contains("symbolic link"), "{message}");
+        }
+
+        assert_eq!(std::fs::read_link(&file).unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), contents);
+        assert_eq!(database_bytes(&path), before);
+        assert!(db.get_game(0).is_ok());
+
+        // Without pending changes, the same protection must still be
+        // refused: flush() returns immediately then, so the compaction
+        // itself would replace the linked file.
+        let temp = tempfile::TempDir::new().unwrap();
+        let (path, mut db) = saved_and_reopened_with_work_to_compact(temp.path());
+        let file = path.with_extension(ext);
+        let target = temp.path().join("target");
+        std::fs::rename(&file, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        let contents = std::fs::read(&target).unwrap();
+        let before = database_bytes(&path);
+
+        for compact in [Database::compact_games, Database::compact_names] {
+            let err = compact(&mut db).unwrap_err();
+            match &err {
+                Error::Io(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{err:?}")
+                }
+                other => panic!("unexpected error: {other}"),
+            }
             let message = err.to_string();
             assert!(message.contains(&format!("five.{ext}")), "{message}");
             assert!(message.contains("symbolic link"), "{message}");
