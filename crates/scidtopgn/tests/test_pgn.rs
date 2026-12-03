@@ -474,6 +474,21 @@ fn events(pgn: &str) -> Vec<String> {
         .collect()
 }
 
+/// The events of the games the parser yields from `pgn` read `size` bytes
+/// at a time, or "error" for a failed game.
+fn events_chunked(pgn: &str, size: usize) -> Vec<String> {
+    PgnParser::from_reader(Chunked {
+        bytes: pgn.as_bytes().to_vec(),
+        pos: 0,
+        size,
+    })
+    .map(|result| match result {
+        Ok(game) => game.event,
+        Err(_) => "error".to_string(),
+    })
+    .collect()
+}
+
 #[test]
 fn test_broken_last_tag_keeps_the_next_game() {
     let good = "[Event \"Good\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n";
@@ -551,6 +566,45 @@ fn test_recovery_after_malformed_tag_skips_remaining_tags() {
     // remainder isn't accepted as standard chess.
     let pgn = "[Variant \"Chess960\"]\n[Site unquoted]\n[White \"W\"]\n\n1. d4 d5 *\n";
     assert_eq!(events(pgn), ["error"]);
+}
+
+#[test]
+fn test_recovery_after_malformed_multiword_tag_skips_remaining_tags() {
+    // A malformed tag in an established header doesn't end it: word count
+    // or quote placement alone must not reopen its remaining tags as a new
+    // game (#157).
+    let good = "[Event \"Next\"]\n\n1. e4 *\n";
+    for broken in [
+        // Missing quotes around a multiword value.
+        "[Event \"Bad\"]\n[Site New York]\n[White \"W\"]\n\n1. e4 *\n",
+        // Missing whitespace before a quoted value.
+        "[Event \"Bad\"]\n[Site\"Paris\"]\n[White \"W\"]\n\n1. e4 *\n",
+        // A variant tag before the malformed tag is lost with the header:
+        // the remainder isn't accepted as standard chess.
+        "[Variant \"Chess960\"]\n[Site New York]\n[White \"W\"]\n\n1. e4 *\n",
+    ] {
+        assert_eq!(events(broken), ["error"], "{broken}");
+        // The next game after the failed one is still imported.
+        assert_eq!(
+            events(&[broken, good].join("\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // CRLF line endings.
+        assert_eq!(events(&broken.replace('\n', "\r\n")), ["error"], "{broken}");
+        assert_eq!(
+            events(&[broken, good].join("\n").replace('\n', "\r\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // Reads as small as one byte.
+        assert_eq!(events_chunked(broken, 1), ["error"], "{broken}");
+        assert_eq!(
+            events_chunked(&[broken, good].join("\n"), 1),
+            ["error", "Next"],
+            "{broken}"
+        );
+    }
 }
 
 #[test]

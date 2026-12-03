@@ -288,7 +288,8 @@ pub struct PgnParser<'a> {
     in_movetext: bool,
     /// How the current game's header failed, which decides whether the tag
     /// lines after it are the failed game's or the next game's. A broken
-    /// header until a tag fails to read as anything else.
+    /// header until a tag fails to read as anything else, before any tag
+    /// of it was read.
     failed_header: FailedHeader,
     /// Whether reading the input failed, which ends the games.
     read_failed: bool,
@@ -298,8 +299,9 @@ pub struct PgnParser<'a> {
 /// are the failed game's or the next game's.
 #[derive(Clone, Copy)]
 enum FailedHeader {
-    /// The header ended at a line that isn't a tag at all: the first
-    /// well-formed tag after it starts a new game.
+    /// The header ended at a line that isn't a tag at all, before any of
+    /// its tags was read: the first well-formed tag after it starts a new
+    /// game.
     Ended,
     /// The header is broken: its remaining tag lines are the failed
     /// game's own, and are skipped with it.
@@ -615,10 +617,10 @@ impl<'a> PgnParser<'a> {
     /// line outside a comment. If the game failed in its tags, its remaining
     /// tag lines are skipped first; a failed tag leaves the parser just after
     /// its `[`. If the failed header ended at a line that isn't a tag at
-    /// all, the first well-formed tag after it starts the next game
-    /// instead of being skipped with the failed one. A broken tag after
-    /// the header ended starts a broken header instead: its remaining
-    /// tags and moves are the failed game's.
+    /// all, before any of its tags was read, the first well-formed tag
+    /// after it starts the next game instead of being skipped with the
+    /// failed one. A broken tag after the header ended starts a broken
+    /// header instead: its remaining tags and moves are the failed game's.
     fn skip_to_next_game(&mut self, header: FailedHeader) {
         if !self.in_movetext {
             if !self.at_line_start() {
@@ -724,6 +726,10 @@ impl<'a> PgnParser<'a> {
         let mut comments = Vec::new();
         self.in_movetext = false;
         self.failed_header = FailedHeader::Broken;
+        // Whether a tag of this header has been read. A malformed line
+        // after one is part of the header, not boundary prose before a
+        // game, however the tag parser reads the line.
+        let mut header_established = false;
 
         loop {
             self.skip_whitespace();
@@ -741,14 +747,20 @@ impl<'a> PgnParser<'a> {
                         // how far the tag parser gets over the line, not
                         // the error's message: `Expected '"'` also
                         // describes a genuine tag missing its opening
-                        // quote or value.
-                        self.failed_header = if self.at_broken_tag_line() {
+                        // quote or value. Once a tag of the header has
+                        // been read, though, the line is part of that
+                        // header however the parser reads it: word count
+                        // or quote placement alone must not reopen its
+                        // remaining tags as a new game.
+                        self.failed_header = if header_established || self.at_broken_tag_line() {
                             FailedHeader::Broken
                         } else {
                             FailedHeader::Ended
                         };
                         self.advance();
                     })?;
+                    // A tag was read: the header is established.
+                    header_established = true;
                     // Like SCID, a comment between tags is ignored.
                     comments.clear();
                     // Like SCID, a tag too long to store is dropped, whatever
