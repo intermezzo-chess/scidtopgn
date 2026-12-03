@@ -158,22 +158,35 @@ scidtopgn validate /path/to/database
 ```
 
 ```text
+Warning: player names "Carlsen, Magnus" and "Carlsen, Henrik" are out of order, so SCID can't open the database
 Warning: SCID game 2: Damaged game data at byte 85: invalid move byte 0xc2 (e2f3 is illegal) in rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1
+Warning: SCID game 4: White player ID 9 has no name, so SCID can't open the database
 Warning: SCID game 5 (deleted): Game data at byte 710, 166 bytes long, is past the end of the game file
-5 games checked, 2 damaged
+5 games checked, 3 damaged, 1 name problem
 ```
 
-`validate` reads every stored game, including the logically deleted games that export skips, and reports each one it can't read as a warning, with its number counting from 1 and what is wrong. It doesn't stop at the first damaged game, as export does, and it doesn't change the database. A final line gives the number of games checked and the number damaged.
+`validate` reads every stored game, including the logically deleted games that export skips, and reports each one it can't read as a warning, with its number counting from 1 and what is wrong. It also reports what makes SCID vs. PC 4.26 refuse the database or a game, though scidtopgn reads it:
+
+| Problem | SCID | Counts as |
+|---------|------|-----------|
+| Two neighbouring names of a kind that start with the same byte are out of order, or are the same name | Refuses to open the database | A name problem |
+| A game's player, event, site, or round ID that no name has | Refuses to open the database | A damaged game |
+| A game's record crosses a block of 131,072 bytes in the game file | Reports the game as corrupt | A damaged game |
+| A name starts with a lower byte than the name stored before it | Opens the database, but can fail to find names in it | A warning only |
+
+Names are compared as SCID compares them, as their bytes in the file: by first byte, then by bytes as signed numbers, on every platform. So a name stored once as Latin-1 and once as UTF-8 isn't stored twice. [docs/SN4_FORMAT.md](https://github.com/intermezzo-chess/scidtopgn/blob/main/docs/SN4_FORMAT.md#order) describes the order. A game with several problems has each reported, and counts once.
+
+`validate` doesn't stop at the first damaged game, as export does, and it doesn't change the database. Export and merge read these games as before. A final line gives the number of games checked, the number damaged, and the number of name problems.
 
 The report is written to stderr and, with `--log`, to the log, so `--quiet` hides it. `validate` writes nothing to stdout. Its exit status is:
 
 | Status | Meaning |
 |--------|---------|
-| 0 | Every game was read, and none is damaged |
-| 1 | Every game was read, and at least one is damaged |
+| 0 | Every game was read, none is damaged, and there are no name problems. Warnings, such as of names that aren't UTF-8, are allowed |
+| 1 | Every game was read, and at least one is damaged or there is a name problem |
 | 2 | The check couldn't finish, for example because the database couldn't be opened or the log couldn't be written |
 
-`validate` checks only that each game's record can be read. It doesn't check that the index agrees with the game, for example on its result or ECO code, and it doesn't repair anything.
+`validate` doesn't check that the index agrees with the game, for example on its result or ECO code, or the names' frequencies, and it doesn't repair anything. Writing the database, as append does, puts its names in order.
 
 ### Merge databases
 

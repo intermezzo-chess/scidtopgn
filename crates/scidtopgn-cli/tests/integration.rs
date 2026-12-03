@@ -1286,7 +1286,7 @@ fn test_cli_reads_names_that_arent_utf8() {
         validate(&get_workspace_root().join("tests/data/mixed"), &[]),
         (
             Some(0),
-            format!("{MIXED_WARNINGS}3 games checked, 0 damaged\n")
+            format!("{MIXED_WARNINGS}3 games checked, 0 damaged, 0 name problems\n")
         )
     );
 
@@ -1826,7 +1826,10 @@ fn test_cli_validate_undamaged_database() {
     let db = copy_with_deleted(temp.path(), "five", &[1, 3]);
     assert_eq!(
         validate(&db, &[]),
-        (Some(0), "5 games checked, 0 damaged\n".to_owned())
+        (
+            Some(0),
+            "5 games checked, 0 damaged, 0 name problems\n".to_owned()
+        )
     );
 
     let empty = temp.path().join("empty");
@@ -1835,7 +1838,10 @@ fn test_cli_validate_undamaged_database() {
         .expect("Failed to create database");
     assert_eq!(
         validate(&empty, &[]),
-        (Some(0), "0 games checked, 0 damaged\n".to_owned())
+        (
+            Some(0),
+            "0 games checked, 0 damaged, 0 name problems\n".to_owned()
+        )
     );
 }
 
@@ -1862,7 +1868,7 @@ fn test_cli_validate_reports_damaged_active_and_deleted_games() {
         format!(
             "Warning: SCID game 2: {}\n\
              Warning: SCID game 4 (deleted): {}\n\
-             5 games checked, 2 damaged\n",
+             5 games checked, 2 damaged, 0 name problems\n",
             illegal_first_move(second),
             illegal_first_move(fourth)
         )
@@ -1887,7 +1893,7 @@ fn test_cli_validate_reports_records_past_the_end_of_the_game_file() {
         format!(
             "Warning: SCID game 5: Game data at byte {offset}, {length} bytes long, \
              is past the end of the game file\n\
-             5 games checked, 1 damaged\n"
+             5 games checked, 1 damaged, 0 name problems\n"
         )
     );
 }
@@ -1921,7 +1927,7 @@ fn test_cli_validate_continues_past_a_record_past_the_end_of_the_game_file() {
             "Warning: SCID game 2: Game data at byte {end}, {length} bytes long, \
              is past the end of the game file\n\
              Warning: SCID game 4: {}\n\
-             5 games checked, 2 damaged\n",
+             5 games checked, 2 damaged, 0 name problems\n",
             illegal_first_move(fourth)
         )
     );
@@ -1942,7 +1948,7 @@ fn test_cli_validate_reads_a_read_only_database() {
     assert_eq!(
         stderr,
         format!(
-            "Warning: SCID game 2: {}\n5 games checked, 1 damaged\n",
+            "Warning: SCID game 2: {}\n5 games checked, 1 damaged, 0 name problems\n",
             illegal_first_move(second)
         )
     );
@@ -2008,10 +2014,10 @@ fn test_cli_validate_fails_with_2_when_it_cant_check() {
 fn test_cli_validate_fails_with_2_when_the_log_cant_be_written() {
     let temp = TempDir::new().expect("Failed to create temp dir");
     let db = copy_with_deleted(temp.path(), "five", &[]);
-    let clean = "5 games checked, 0 damaged\n".to_owned();
+    let clean = "5 games checked, 0 damaged, 0 name problems\n".to_owned();
     let second = corrupt_first_move(&db, 1);
     let damaged = format!(
-        "Warning: SCID game 2: {}\n5 games checked, 1 damaged\n",
+        "Warning: SCID game 2: {}\n5 games checked, 1 damaged, 0 name problems\n",
         illegal_first_move(second)
     );
     let clean_dir = temp.path().join("clean");
@@ -3421,4 +3427,232 @@ fn test_cli_frequency_overflow_discards_the_batch_after_records_reach_disk() {
             .len()
             > 131_072
     );
+}
+
+/// Copies `one` into `dir` as `name`, with the players `players`, given IDs
+/// in that order, as `scid-cpp/tools/format_probe_damage.py` writes its
+/// name cases. `one`'s game has players 0 and 1.
+fn one_with_players(dir: &Path, name: &str, players: &[&[u8]]) -> PathBuf {
+    let db = copy_with_deleted(dir, "one", &[]);
+    let mut sn4 = b"Scid.sn\0".to_vec();
+    sn4.extend([0; 4]);
+    sn4.extend(&(players.len() as u32).to_be_bytes()[1..]);
+    sn4.extend([0, 0, 1].repeat(7));
+    for (id, player) in (0u16..).zip(players) {
+        sn4.extend(id.to_be_bytes());
+        sn4.extend([1, player.len() as u8]);
+        if id > 0 {
+            sn4.push(0);
+        }
+        sn4.extend(*player);
+    }
+    for other in [&b"E"[..], b"S", b"1"] {
+        sn4.extend([0, 0, 1, other.len() as u8]);
+        sn4.extend(other);
+    }
+    std::fs::write(db.with_extension("sn4"), sn4).expect("Failed to write .sn4");
+    let named = dir.join(name);
+    for ext in ["si4", "sn4", "sg4"] {
+        std::fs::rename(db.with_extension(ext), named.with_extension(ext))
+            .expect("Failed to rename database");
+    }
+    named
+}
+
+#[test]
+fn test_cli_validate_reports_names_scid_refuses() {
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    let refuses = "so SCID can't open the database";
+    // Checks that `validate` gives `warning`, if any, for `one` with
+    // `players`, and exits with 1 if SCID refuses them.
+    let check = |name: &str, players: &[&[u8]], warning: Option<String>, refused: bool| {
+        let db = one_with_players(temp.path(), name, players);
+        let (status, problems) = if refused {
+            (1, "1 name problem")
+        } else {
+            (0, "0 name problems")
+        };
+        let warning = warning.map_or(String::new(), |w| format!("Warning: {w}\n"));
+        assert_eq!(
+            validate(&db, &[]),
+            (
+                Some(status),
+                format!("{warning}1 games checked, 0 damaged, {problems}\n")
+            ),
+            "{name}"
+        );
+    };
+    check(
+        "order",
+        &[b"Ab", b"Aa"],
+        Some(format!(
+            r#"player names "Ab" and "Aa" are out of order, {refuses}"#
+        )),
+        true,
+    );
+    check(
+        "duplicate",
+        &[b"Aa", b"Aa"],
+        Some(format!(r#"player name "Aa" is stored twice, {refuses}"#)),
+        true,
+    );
+    // Bytes are compared as signed, so é comes before b after the first
+    // byte.
+    check("signed", &[b"A\xc3\xa9", b"Ab"], None, false);
+    check(
+        "unsigned",
+        &[b"Ab", b"A\xc3\xa9"],
+        Some(format!(
+            r#"player names "Ab" and "Aé" are out of order, {refuses}"#
+        )),
+        true,
+    );
+    // SCID opens it, so this is a warning only.
+    check(
+        "firstbyte",
+        &[b"B", b"A"],
+        Some(
+            r#"player name "A" comes after "B", which starts with a higher byte, so SCID can fail to find names in it"#
+                .to_owned(),
+        ),
+        false,
+    );
+
+    // Names stored the same, but not as UTF-8, are the same name. The same
+    // name stored once as UTF-8 and once as Latin-1 isn't, as in `mixed`.
+    let db = one_with_players(temp.path(), "latin1", &[b"M\xfcller", b"M\xfcller"]);
+    let (status, stderr) = validate(&db, &[]);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Warning: player name \"Müller\" is stored twice, {refuses}\n"
+        )),
+        "{stderr}"
+    );
+    let db = one_with_players(temp.path(), "mixed", &["Müller".as_bytes(), b"M\xfcller"]);
+    let (status, stderr) = validate(&db, &[]);
+    assert_eq!(status, Some(0), "{stderr}");
+    assert!(
+        stderr.ends_with("1 games checked, 0 damaged, 0 name problems\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn test_cli_validate_reports_name_ids_without_names() {
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    let db = copy_with_deleted(temp.path(), "five", &[3]);
+    // Game 2's White and game 4's round have IDs no name has.
+    let si4 = db.with_extension("si4");
+    let mut index = std::fs::read(&si4).expect("Failed to read index");
+    let white = entry_pos(1) + 10;
+    index[white..white + 2].copy_from_slice(&900u16.to_be_bytes());
+    let round = entry_pos(3) + ENTRY_ROUND_LOW;
+    index[round..round + 2].copy_from_slice(&700u16.to_be_bytes());
+    std::fs::write(&si4, index).expect("Failed to write index");
+
+    let (status, stderr) = validate(&db, &[]);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "Warning: SCID game 2: White player ID 900 has no name, \
+         so SCID can't open the database\n\
+         Warning: SCID game 4 (deleted): round ID 700 has no name, \
+         so SCID can't open the database\n\
+         5 games checked, 2 damaged, 0 name problems\n"
+    );
+
+    // Export still reads the games, with the names as `?`.
+    let output = cli().arg(&db).output().expect("Failed to run CLI");
+    assert!(output.status.success(), "{output:?}");
+    let pgn = String::from_utf8(output.stdout).expect("PGN should be UTF-8");
+    assert!(pgn.contains("[White \"?\"]"), "{pgn}");
+}
+
+/// Moves game 0's record of `db`, which has one game, so that it starts 10
+/// bytes before the end of the first block, and returns its offset and
+/// length.
+fn cross_block(db: &Path) -> (u32, u32) {
+    let sg4 = db.with_extension("sg4");
+    let record = std::fs::read(&sg4).expect("Failed to read .sg4");
+    let offset = 131_072 - 10;
+    let mut moved = vec![0; offset];
+    moved.extend(&record);
+    std::fs::write(&sg4, moved).expect("Failed to write .sg4");
+    let si4 = db.with_extension("si4");
+    let mut index = std::fs::read(&si4).expect("Failed to read index");
+    let pos = entry_pos(0) + ENTRY_OFFSET;
+    index[pos..pos + 4].copy_from_slice(&(offset as u32).to_be_bytes());
+    std::fs::write(&si4, index).expect("Failed to write index");
+    record_location(db, 0)
+}
+
+#[test]
+fn test_cli_validate_reports_records_that_cross_a_block() {
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    let db = copy_with_deleted(temp.path(), "one", &[]);
+    let (offset, length) = cross_block(&db);
+    let crosses = format!(
+        "Game data at byte {offset}, {length} bytes long, crosses a block of 131072 bytes, \
+         so SCID can't read the game"
+    );
+    assert_eq!(
+        validate(&db, &[]),
+        (
+            Some(1),
+            format!(
+                "Warning: SCID game 1: {crosses}\n1 games checked, 1 damaged, 0 name problems\n"
+            )
+        )
+    );
+    // Export still reads it.
+    let output = cli().arg(&db).output().expect("Failed to run CLI");
+    assert!(output.status.success(), "{output:?}");
+
+    // A game that also can't be read gets both reports, and is counted
+    // once.
+    let byte = corrupt_first_move(&db, 0);
+    assert_eq!(
+        validate(&db, &[]),
+        (
+            Some(1),
+            format!(
+                "Warning: SCID game 1: {}\nWarning: SCID game 1: {crosses}\n\
+                 1 games checked, 1 damaged, 0 name problems\n",
+                illegal_first_move(byte)
+            )
+        )
+    );
+}
+
+#[test]
+fn test_cli_validate_finds_nothing_scid_refuses_in_the_fixtures() {
+    let data = get_workspace_root().join("tests/data");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&data).expect("Failed to read tests/data") {
+        let path = entry.expect("Failed to read tests/data").path();
+        if path.extension().is_none_or(|ext| ext != "si4") {
+            continue;
+        }
+        let db = path.with_extension("");
+        let (status, stderr) = validate(&db, &[]);
+        assert_eq!(status, Some(0), "{}: {stderr}", db.display());
+        // The only warnings are of names that aren't UTF-8.
+        let mut lines: Vec<_> = stderr.lines().collect();
+        let summary = lines.pop().unwrap_or_default();
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.ends_with("that isn't UTF-8 as Windows-1252")),
+            "{}: {stderr}",
+            db.display()
+        );
+        assert!(
+            summary.ends_with(" 0 damaged, 0 name problems"),
+            "{}: {stderr}",
+            db.display()
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 13);
 }

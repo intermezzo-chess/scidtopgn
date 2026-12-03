@@ -2457,3 +2457,153 @@ fn test_flush_keeps_the_files_permissions() {
         assert_eq!(permissions.mode() & 0o777, mode, "{ext}");
     }
 }
+
+/// Copies `one` into `dir` as `name`, with the players `players`, given IDs
+/// in that order, and the event, site, and round names it uses.
+fn one_with_players(dir: &std::path::Path, name: &str, players: &[&[u8]]) -> std::path::PathBuf {
+    let src = get_test_data_path("one");
+    let dst = dir.join(name);
+    for ext in ["si4", "sg4"] {
+        std::fs::copy(src.with_extension(ext), dst.with_extension(ext)).unwrap();
+    }
+    let mut sn4 = b"Scid.sn\0".to_vec();
+    sn4.extend([0; 4]);
+    sn4.extend(&(players.len() as u32).to_be_bytes()[1..]);
+    sn4.extend([0, 0, 1].repeat(7));
+    for (id, player) in (0u16..).zip(players) {
+        sn4.extend(id.to_be_bytes());
+        sn4.extend([1, player.len() as u8]);
+        if id > 0 {
+            sn4.push(0);
+        }
+        sn4.extend(*player);
+    }
+    for other in [&b"E"[..], b"S", b"1"] {
+        sn4.extend([0, 0, 1, other.len() as u8]);
+        sn4.extend(other);
+    }
+    std::fs::write(dst.with_extension("sn4"), sn4).unwrap();
+    dst
+}
+
+/// Changes game 0's index entry with `change`.
+fn change_entry(path: &std::path::Path, change: impl FnOnce(&mut crate::IndexEntry)) {
+    let si4 = path.with_extension("si4");
+    let mut index = Index::open(&si4).unwrap();
+    change(index.get_entry_mut(0).unwrap());
+    index
+        .flush(&mut std::fs::File::create(&si4).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn test_name_order_problems() {
+    use crate::{NameOrderKind, NameOrderProblem};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let in_order = one_with_players(temp.path(), "in_order", &[b"Aa", b"Ab"]);
+    assert_eq!(
+        Database::open_read_only(&in_order)
+            .unwrap()
+            .name_order_problems(),
+        []
+    );
+    assert_eq!(
+        Database::open_read_only(get_test_data_path("one"))
+            .unwrap()
+            .name_order_problems(),
+        []
+    );
+
+    let path = one_with_players(temp.path(), "order", &[b"Ab", b"Aa"]);
+    let before = std::fs::read(path.with_extension("sn4")).unwrap();
+    let mut db = Database::open(&path).unwrap();
+    let expected = NameOrderProblem {
+        name_type: NameType::Player,
+        kind: NameOrderKind::OutOfOrder,
+        previous: "Ab".to_string(),
+        name: "Aa".to_string(),
+    };
+    assert_eq!(db.name_order_problems(), [expected]);
+    assert!(NameOrderKind::OutOfOrder.scid_refuses());
+    assert!(NameOrderKind::Repeated.scid_refuses());
+    assert!(!NameOrderKind::FirstByte.scid_refuses());
+
+    // The games read as before, and reading changes nothing.
+    assert_eq!(db.get_game(0).unwrap().white, "Ab");
+    db.close().unwrap();
+    assert_eq!(std::fs::read(path.with_extension("sn4")).unwrap(), before);
+
+    // Writing the names puts them in order.
+    let mut db = Database::open(&path).unwrap();
+    db.add_game(&crate::parse_single_game(NEW_GAME).unwrap())
+        .unwrap();
+    db.flush().unwrap();
+    assert_eq!(db.name_order_problems(), []);
+    db.close().unwrap();
+    let db = Database::open_read_only(&path).unwrap();
+    assert_eq!(db.name_order_problems(), []);
+}
+
+#[test]
+fn test_game_problems() {
+    use crate::{GameProblem, NameField};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let db = Database::open_read_only(get_test_data_path("five")).unwrap();
+    for n in 0..db.num_games() {
+        assert_eq!(db.game_problems(n).unwrap(), [], "game {n}");
+    }
+    assert!(matches!(
+        db.game_problems(5),
+        Err(Error::GameNotFound { number: 6 })
+    ));
+
+    // Name IDs that no name has. `one` has 2 players and 1 of each other
+    // kind.
+    let path = one_with_players(temp.path(), "badname", &[b"A", b"B"]);
+    change_entry(&path, |entry| {
+        entry.set_white(9);
+        entry.set_black(2);
+        entry.set_round(1);
+    });
+    let mut db = Database::open_read_only(&path).unwrap();
+    assert_eq!(
+        db.game_problems(0).unwrap(),
+        [
+            GameProblem::MissingName {
+                field: NameField::White,
+                id: 9
+            },
+            GameProblem::MissingName {
+                field: NameField::Black,
+                id: 2
+            },
+            GameProblem::MissingName {
+                field: NameField::Round,
+                id: 1
+            },
+        ]
+    );
+    let game = db.get_game(0).unwrap();
+    assert_eq!((game.white.as_str(), game.round.as_str()), ("?", "?"));
+
+    // A record that crosses a block.
+    let path = one_with_players(temp.path(), "cross", &[b"A", b"B"]);
+    let record = std::fs::read(path.with_extension("sg4")).unwrap();
+    let offset = crate::gfile::GF_BLOCKSIZE as u32 - 10;
+    let mut sg4 = vec![0; offset as usize];
+    sg4.extend(&record);
+    std::fs::write(path.with_extension("sg4"), sg4).unwrap();
+    change_entry(&path, |entry| entry.set_offset(offset));
+    let mut db = Database::open_read_only(&path).unwrap();
+    assert_eq!(
+        db.game_problems(0).unwrap(),
+        [GameProblem::CrossesBlock {
+            offset,
+            length: record.len() as u32
+        }]
+    );
+    // scidtopgn still reads it.
+    assert_eq!(db.get_game(0).unwrap().white, "A");
+}

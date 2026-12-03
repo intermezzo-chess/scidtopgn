@@ -20,7 +20,7 @@ It builds what it needs, runs every scenario, and prints one line per scenario a
 - **Work directory.** Everything is written under `target/compat`, or `$COMPAT_WORK` if set. Each run replaces `run/` there. The SCID vs. PC download and the built tools are kept for the next run.
 - **Toolchain.** The workspace's `rust-version` applies. Set `CARGO` to choose a toolchain, such as `CARGO="cargo +1.99.1" compat/run`.
 
-Inspect a failure in the scenario's directory, `target/compat/run/<input>/`. Each database there has its three files and, once checked, `<db>.pgn` (the reference converter's export), `<db>.dump` (scid-dump's output), and the `.diff` of the comparison that failed.
+Inspect a failure in the scenario's directory, `target/compat/run/<input>/`. Each database there has its three files and, once checked, `<db>.pgn` (the reference converter's export), `<db>.dump` (scid-dump's output), `<db>.validate` (`scidtopgn validate`'s report), and the `.diff` of the comparison that failed.
 
 ### Prerequisites
 
@@ -81,7 +81,7 @@ Two fixtures are left out, because scidtopgn imports them differently from SCID 
 
 ## Scenarios
 
-`scid` below is the database `pgnscid` writes from the input, and `scid+names` the one it writes from the input followed by `names.pgn`. Every database a scenario produces must also be read by the reference converter with no warnings, pass `scid-dump`, and open in `tcscid`. "Same searches" means that SCID vs. PC's board search and tree search find the same number of games as in the given SCID-written database, for the position after 2, 6, and 12 half-moves of each of its games, and that at least one search finds a game.
+`scid` below is the database `pgnscid` writes from the input, and `scid+names` the one it writes from the input followed by `names.pgn`. Every database a scenario produces must also be read by the reference converter with no warnings, pass `scid-dump`, pass `scidtopgn validate` with no warnings, and open in `tcscid`. "Same searches" means that SCID vs. PC's board search and tree search find the same number of games as in the given SCID-written database, for the position after 2, 6, and 12 half-moves of each of its games, and that at least one search finds a game.
 
 | Scenario | What scidtopgn does | Passes when |
 | --- | --- | --- |

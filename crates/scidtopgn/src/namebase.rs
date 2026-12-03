@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 
 use crate::error::{Error, Result};
 use crate::pgn::windows_1252_char;
+use crate::problem::{NameOrderKind, NameOrderProblem};
 
 /// The first eight bytes of a `.sn4` file.
 pub(crate) const NAMEBASE_MAGIC: &[u8; 8] = b"Scid.sn\0";
@@ -116,6 +117,9 @@ pub(crate) struct NameBase {
     /// The bytes the name file stores for each name read from other bytes
     /// than its own, by kind and ID.
     stored: [HashMap<u32, Vec<u8>>; NUM_NAME_TYPES],
+    /// The neighbouring names the name file stores in an order SCID
+    /// doesn't accept.
+    order_problems: Vec<NameOrderProblem>,
 }
 
 impl Default for NameBase {
@@ -140,6 +144,7 @@ impl NameBase {
             timestamp: 0,
             converted: Vec::new(),
             stored: Default::default(),
+            order_problems: Vec::new(),
         }
     }
 
@@ -153,7 +158,7 @@ impl NameBase {
             self.max_frequency[i] = 0;
         }
         self.timestamp = 0;
-        self.clear_converted();
+        self.mark_written();
     }
 
     /// Sets the timestamp written to the file's header.
@@ -191,12 +196,23 @@ impl NameBase {
         &self.converted
     }
 
-    /// Empties the list of [`converted_names`](Self::converted_names), and
-    /// forgets the bytes names were read from, once the names have been
-    /// written as UTF-8.
-    pub(crate) fn clear_converted(&mut self) {
+    /// Returns the neighbouring names that [`read_sn4`](Self::read_sn4)
+    /// read in an order SCID doesn't accept, in the order the file stores
+    /// them. A [`Database`](crate::Database) empties the list once it has
+    /// written the names in order.
+    pub(crate) fn order_problems(&self) -> &[NameOrderProblem] {
+        &self.order_problems
+    }
+
+    /// Forgets what was learned of the name file's bytes once the names
+    /// have been written as UTF-8 and in order: empties the lists of
+    /// [`converted_names`](Self::converted_names) and
+    /// [`order_problems`](Self::order_problems), and forgets the bytes names
+    /// were read from.
+    pub(crate) fn mark_written(&mut self) {
         self.converted.clear();
         self.stored.iter_mut().for_each(HashMap::clear);
+        self.order_problems.clear();
     }
 
     /// Returns the bytes the name file stores for the name with ID `id`, or
@@ -537,12 +553,36 @@ fn stored_name(name: &str) -> &str {
 /// rejects a file that breaks the order within a tree, and can't look
 /// names up in one that breaks the order of first bytes.
 fn scid_order(a: &[u8], b: &[u8]) -> Ordering {
+    first_byte_order(a, b).then_with(|| signed_order(a, b))
+}
+
+/// Compares two names' first bytes as unsigned, as SCID orders its trees.
+/// An empty name comes first.
+fn first_byte_order(a: &[u8], b: &[u8]) -> Ordering {
+    a.first().cmp(&b.first())
+}
+
+/// Compares two names as SCID's `strCompare` does with a signed `char`: as
+/// signed bytes, each name followed by a 0 byte.
+fn signed_order(a: &[u8], b: &[u8]) -> Ordering {
     fn signed(s: &[u8]) -> impl Iterator<Item = i8> + '_ {
         s.iter().map(|&byte| byte as i8).chain(std::iter::once(0))
     }
-    a.first()
-        .cmp(&b.first())
-        .then_with(|| signed(a).cmp(signed(b)))
+    signed(a).cmp(signed(b))
+}
+
+/// Returns what is wrong with the order of `previous` and `name`, stored in
+/// that order, as SCID checks it: within names of the same first byte.
+fn order_problem(previous: &[u8], name: &[u8]) -> Option<NameOrderKind> {
+    match first_byte_order(previous, name) {
+        Ordering::Less => None,
+        Ordering::Greater => Some(NameOrderKind::FirstByte),
+        Ordering::Equal => match signed_order(previous, name) {
+            Ordering::Less => None,
+            Ordering::Equal => Some(NameOrderKind::Repeated),
+            Ordering::Greater => Some(NameOrderKind::OutOfOrder),
+        },
+    }
 }
 
 fn read_one_byte<R: Read>(reader: &mut R) -> Result<u8> {
@@ -623,6 +663,10 @@ impl NameBase {
     /// SCID, every other character is kept, including control characters and
     /// surrounding spaces. A name that the conversion makes longer than 255
     /// bytes is cut as [`add_name`](Self::add_name) cuts it.
+    ///
+    /// Each name is compared with the one stored before it as SCID compares
+    /// them, and [`order_problems`](Self::order_problems) lists the pairs
+    /// SCID doesn't accept. Names are kept in any order.
     ///
     /// Names of a kind that read the same, such as a name stored as Latin-1
     /// and as UTF-8, keep their IDs, which [`get_name`](Self::get_name)
@@ -708,6 +752,16 @@ impl NameBase {
                 }
                 if name_bytes != clean_name.as_bytes() {
                     self.stored[ntype.as_usize()].insert(id, name_bytes.clone());
+                }
+                if i > 0 {
+                    if let Some(kind) = order_problem(&prev_bytes, &name_bytes) {
+                        self.order_problems.push(NameOrderProblem {
+                            name_type: ntype,
+                            kind,
+                            previous: stored_name(&decode_name(&prev_bytes).0).to_string(),
+                            name: clean_name.clone(),
+                        });
+                    }
                 }
 
                 let entry = NameEntry {
@@ -1360,6 +1414,123 @@ mod tests {
             kept.get_all_names(NameType::Player),
             [(0, "Müller".to_string(), 2)]
         );
+    }
+
+    /// The order problems of a name file whose players are `names`, each
+    /// stored whole, as (kind, previous, name).
+    fn order_problems_of(names: &[&[u8]]) -> Vec<(NameOrderKind, String, String)> {
+        let players: Vec<_> = (0..)
+            .zip(names)
+            .map(|(id, &name)| (id, 1, 0, name))
+            .collect();
+        read(&sn4_with_players(&players))
+            .order_problems()
+            .iter()
+            .map(|p| {
+                assert_eq!(p.name_type, NameType::Player);
+                (p.kind, p.previous.clone(), p.name.clone())
+            })
+            .collect()
+    }
+
+    fn problem(kind: NameOrderKind, previous: &str, name: &str) -> (NameOrderKind, String, String) {
+        (kind, previous.to_string(), name.to_string())
+    }
+
+    #[test]
+    fn test_read_finds_names_out_of_order() {
+        use NameOrderKind::*;
+        assert_eq!(order_problems_of(&[]), []);
+        assert_eq!(order_problems_of(&[b"Ab"]), []);
+        assert_eq!(order_problems_of(&[b"", b"A", b"Aa", b"Ab", b"B"]), []);
+        assert_eq!(
+            order_problems_of(&[b"Ab", b"Aa"]),
+            [problem(OutOfOrder, "Ab", "Aa")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"Aa", b"Aa"]),
+            [problem(Repeated, "Aa", "Aa")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"B", b"A"]),
+            [problem(FirstByte, "B", "A")]
+        );
+        // An empty name's first byte is 0.
+        assert_eq!(
+            order_problems_of(&[b"A", b""]),
+            [problem(FirstByte, "A", "")]
+        );
+        // SCID compares a name only with the one before it, so a break of
+        // the first bytes hides the names around it.
+        assert_eq!(
+            order_problems_of(&[b"A1", b"A2", b"B1", b"A3", b"B2", b"B3"]),
+            [problem(FirstByte, "B1", "A3")]
+        );
+        // Each pair is reported.
+        assert_eq!(
+            order_problems_of(&[b"Ac", b"Ab", b"Ab", b"Aa"]),
+            [
+                problem(OutOfOrder, "Ac", "Ab"),
+                problem(Repeated, "Ab", "Ab"),
+                problem(OutOfOrder, "Ab", "Aa")
+            ]
+        );
+    }
+
+    #[test]
+    fn test_read_compares_names_as_signed_bytes() {
+        // After the first byte, a byte of 0x80 or more comes before ASCII
+        // and before the end of a shorter name, on every platform.
+        assert_eq!(order_problems_of(&["Aé".as_bytes(), b"Ab"]), []);
+        assert_eq!(order_problems_of(&["Blü".as_bytes(), b"Bl"]), []);
+        assert_eq!(
+            order_problems_of(&[b"Ab", "Aé".as_bytes()]),
+            [problem(NameOrderKind::OutOfOrder, "Ab", "Aé")]
+        );
+        // But as a first byte, it comes after ASCII.
+        assert_eq!(order_problems_of(&[b"Zed", "Ärger".as_bytes()]), []);
+    }
+
+    #[test]
+    fn test_read_compares_the_bytes_names_are_stored_as() {
+        // The same name as UTF-8 and as Latin-1 isn't the same name, but
+        // the same bytes are, whatever they read as.
+        assert_eq!(order_problems_of(&["Müller".as_bytes(), b"M\xfcller"]), []);
+        assert_eq!(
+            order_problems_of(&[b"M\xfcller", b"M\xfcller"]),
+            [problem(NameOrderKind::Repeated, "Müller", "Müller")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"M\xfcller", "Müller".as_bytes()]),
+            [problem(NameOrderKind::OutOfOrder, "Müller", "Müller")]
+        );
+        // A shared prefix that ends inside a character: "Ärger" and
+        // "Émile" share the byte c3.
+        let nb = read(&sn4_with_players(&[
+            (0, 1, 0, "Émile".as_bytes()),
+            (1, 1, 1, &"Ärger".as_bytes()[1..]),
+        ]));
+        assert_eq!(nb.get_name(NameType::Player, 1), Some("Ärger"));
+        assert_eq!(
+            nb.order_problems(),
+            [NameOrderProblem {
+                name_type: NameType::Player,
+                kind: NameOrderKind::OutOfOrder,
+                previous: "Émile".to_string(),
+                name: "Ärger".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn test_order_problems_are_forgotten_once_written() {
+        let mut nb = read(&sn4_with_players(&[(0, 1, 0, b"B"), (1, 1, 0, b"A")]));
+        assert_eq!(nb.order_problems().len(), 1);
+        let mut file = Vec::new();
+        nb.write_sn4(&mut file).unwrap();
+        assert!(read(&file).order_problems().is_empty());
+        nb.mark_written();
+        assert!(nb.order_problems().is_empty());
     }
 
     #[test]

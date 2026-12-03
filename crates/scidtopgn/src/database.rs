@@ -17,6 +17,7 @@ use crate::mov::{encode_move, GameMove};
 use crate::namebase::{NameBase, NameType, NewIds};
 use crate::nfile::NFile;
 use crate::position::{fen, ScidPosition};
+use crate::problem::{GameProblem, NameField, NameOrderProblem};
 use crate::replace::NewFiles;
 use crate::search::{self, HeaderSearch};
 use crate::twins::{self, TwinOptions};
@@ -1291,7 +1292,7 @@ impl Database {
                 }
                 *self.nfile.namebase_mut() = namebase;
             }
-            None => self.nfile.namebase_mut().clear_converted(),
+            None => self.nfile.namebase_mut().mark_written(),
         }
         self.index.mark_written();
         self.modified = false;
@@ -1483,7 +1484,7 @@ impl Database {
         }
         gfile.close()?;
 
-        namebase.clear_converted();
+        namebase.mark_written();
         for entry in index.entries() {
             count_names(&mut namebase, entry, NameBase::increment_reference)?;
         }
@@ -1593,7 +1594,7 @@ impl Database {
             let mut new = NewFiles::new(&self.path)?;
             write_names(&counted, new.create("sn4")?)?;
             new.replace()?;
-            counted.clear_converted();
+            counted.mark_written();
             *self.nfile.namebase_mut() = counted;
             return Ok(());
         };
@@ -1674,6 +1675,82 @@ impl Database {
     /// as described in [`Database`].
     pub fn converted_names(&self) -> &[(NameType, String)] {
         self.nfile.namebase().converted_names()
+    }
+
+    /// Returns each pair of neighbouring names that the name file stores in
+    /// an order SCID vs. PC doesn't accept, in the order the file stores
+    /// them. SCID refuses to open a database with such names, or can fail to
+    /// find names in it, as [`NameOrderKind`](crate::NameOrderKind)
+    /// describes. scidtopgn reads the names in any order.
+    ///
+    /// The list is empty once the database has written its names, which it
+    /// writes in order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scidtopgn::Database;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let path = dir.path().join("games");
+    /// # Database::create(&path)?.close()?;
+    /// let db = Database::open_read_only(&path)?;
+    /// for problem in db.name_order_problems() {
+    ///     let refused = if problem.kind.scid_refuses() { "SCID refuses it" } else { "SCID opens it" };
+    ///     eprintln!("{problem}: {refused}");
+    /// }
+    /// # Ok::<(), scidtopgn::Error>(())
+    /// ```
+    pub fn name_order_problems(&self) -> &[NameOrderProblem] {
+        self.nfile.namebase().order_problems()
+    }
+
+    /// Returns what in game `game_num`'s index entry makes SCID vs. PC
+    /// refuse the game or the database, though scidtopgn reads the game: a
+    /// name ID that no name has, and a record that crosses a block of the
+    /// game file. It doesn't read the game's record, so
+    /// [`get_game`](Self::get_game) can still fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GameNotFound`] if there is no such game.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scidtopgn::Database;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let path = dir.path().join("games");
+    /// # let mut db = Database::create(&path)?;
+    /// # db.add_game(&scidtopgn::parse_single_game("1. e4 e5 *")?)?;
+    /// # db.close()?;
+    /// let db = Database::open_read_only(&path)?;
+    /// assert!(db.game_problems(0)?.is_empty());
+    /// # Ok::<(), scidtopgn::Error>(())
+    /// ```
+    pub fn game_problems(&self, game_num: u32) -> Result<Vec<GameProblem>> {
+        let entry = self.index.get_entry(game_num).ok_or(Error::GameNotFound {
+            number: u64::from(game_num) + 1,
+        })?;
+        let namebase = self.nfile.namebase();
+        let names = [
+            (NameField::White, entry.get_white()),
+            (NameField::Black, entry.get_black()),
+            (NameField::Event, entry.get_event()),
+            (NameField::Site, entry.get_site()),
+            (NameField::Round, entry.get_round()),
+        ];
+        let missing = names
+            .into_iter()
+            .filter(|&(field, id)| namebase.get_name(field.name_type(), id).is_none())
+            .map(|(field, id)| GameProblem::MissingName { field, id });
+        Ok(missing
+            .chain(GameProblem::crossing(
+                entry.get_offset(),
+                entry.get_length(),
+            ))
+            .collect())
     }
 
     /// Returns the index.
