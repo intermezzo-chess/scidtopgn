@@ -446,6 +446,64 @@ fn test_comment_text_round_trips() {
     assert_eq!(reimported.moves.len(), game.moves.len());
 }
 
+/// The SAN and NAGs of each of `game`'s moves, in order.
+fn moves_and_nags(game: &Game) -> Vec<(String, Vec<u8>)> {
+    game.moves
+        .iter()
+        .filter(|node| node.move_data.is_some())
+        .map(|node| (node.san.clone(), node.nags.clone()))
+        .collect()
+}
+
+#[test]
+fn test_comments_with_braces_from_a_record_export_with_parentheses() {
+    // `S` before the game's first move, `A` after a White move, `B` after a
+    // Black move, `V` before a variation's first move, `C` and `D` in it.
+    let pgn = "[Event \"x\"]\n[Result \"1-0\"]\n\n\
+               {S} 1. e4 $1 {A} e5 {B} ({V} 1... c5 {C} 2. Nf3 $2 {D}) 2. Nf3 {E} 1-0\n";
+    let texts = [
+        ("S", "} 1-0 {"),
+        ("A", "}start"),
+        ("B", "end}"),
+        ("V", "}"),
+        ("C", "a}}b"),
+        ("D", "{x} {y}"),
+        ("E", "x { open"),
+    ];
+    let mut game = crate::parse_single_game(pgn).unwrap();
+    assert!(game.warnings.is_empty(), "{:?}", game.warnings);
+    for node in &mut game.moves {
+        if let Some(ref mut comment) = node.comment {
+            let (_, text) = texts.iter().find(|(name, _)| name == comment).unwrap();
+            *comment = text.to_string();
+        }
+    }
+
+    // The database keeps the braces.
+    let stored = scid_round_trip(&game);
+    let with_braces: Vec<&str> = texts.iter().map(|(_, text)| *text).collect();
+    assert_eq!(comments(&stored), with_braces);
+
+    let exported = stored.to_pgn();
+    assert_eq!(
+        movetext(&exported),
+        "{) 1-0 (} 1. e4 ! {)start} 1... e5 {end)} ({)} 1... c5 {a))b}\n\
+         2. Nf3 ? {(x) (y)}) 2. Nf3 {x ( open}\n\
+         1-0\n"
+    );
+
+    let reimported = crate::parse_single_game(&exported).unwrap();
+    assert!(reimported.warnings.is_empty(), "{:?}", reimported.warnings);
+    let replaced: Vec<String> = with_braces
+        .iter()
+        .map(|text| text.replace('{', "(").replace('}', ")"))
+        .collect();
+    assert_eq!(comments(&reimported), replaced);
+    assert_eq!(moves_and_nags(&reimported), moves_and_nags(&game));
+    assert_eq!(reimported.result, GameResult::White);
+    assert_eq!(reimported.to_pgn(), exported);
+}
+
 #[test]
 fn test_comments_keep_their_whitespace_in_the_database() {
     let mut game = crate::parse_single_game("[Event \"x\"]\n\n1. e4 e5 *\n").unwrap();
@@ -709,6 +767,76 @@ fn test_event_date_is_stored_only_in_the_index() {
                 "{date} {event_date}"
             );
         }
+    }
+}
+
+#[test]
+fn test_dates_with_unknown_parts_round_trip_through_a_database() {
+    // The issue's reproduction: import a game, then export it. Every
+    // combination of known and unknown parts of the game's date survives,
+    // written as SCID writes it. An event date survives too, for the
+    // combinations the index can store: its year must be known, within 3
+    // years of the game's year. An event date with an unknown year isn't
+    // stored, as in SCID.
+    for text in [
+        "????.??.??",
+        "????.??.06",
+        "????.05.??",
+        "????.05.06",
+        "2020.??.??",
+        "2020.??.06",
+        "2020.05.??",
+        "2020.05.06",
+    ] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"{text}\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n\n1. e4 *\n"
+        );
+        let game = crate::parse_single_game(&pgn).unwrap();
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("date_unknown_parts");
+        let mut db = Database::create(&path).unwrap();
+        db.add_game(&game).unwrap();
+        db.close().unwrap();
+
+        let mut db = Database::open(&path).unwrap();
+        let read = db.get_game(0).unwrap();
+        assert_eq!(read.date, Date::from_string(text), "{text}");
+        let exported = read.to_pgn();
+        assert!(
+            exported.contains(&format!("[Date \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+        let reimported = crate::parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.date, game.date, "{text}");
+    }
+
+    for event_date in ["2020.??.??", "2020.??.06", "2020.05.??", "2020.05.06"] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"2020.05.06\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n[EventDate \"{event_date}\"]\n\n1. e4 *\n"
+        );
+        let game = crate::parse_single_game(&pgn).unwrap();
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("event_date_unknown_parts");
+        let mut db = Database::create(&path).unwrap();
+        db.add_game(&game).unwrap();
+        db.close().unwrap();
+
+        let mut db = Database::open(&path).unwrap();
+        let read = db.get_game(0).unwrap();
+        assert_eq!(
+            read.event_date,
+            Some(Date::from_string(event_date)),
+            "{event_date}"
+        );
+        let exported = read.to_pgn();
+        assert!(
+            exported.contains(&format!("[EventDate \"{event_date}\"]")),
+            "{event_date}: exported as {exported}"
+        );
+        let reimported = crate::parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.event_date, game.event_date, "{event_date}");
     }
 }
 

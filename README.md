@@ -104,7 +104,7 @@ scidtopgn import - -o mydb                        # read from stdin
 scidtopgn import games.pgn -o mydb --on-error=abort  # strict mode
 ```
 
-By default, import appends to an existing database. Games that can't be read or stored, such as one whose record is longer than 131,071 bytes, get skipped with a warning unless you pass `--on-error=abort`. Then import stops at the first such game, and the database is left as it was, or isn't created. If the PGN file or stdin can't be read part way, import stops the same way, whichever `--on-error` you pass.
+By default, import appends to an existing database. Games that can't be read or stored, such as one whose record is longer than 131,071 bytes, get skipped with a warning unless you pass `--on-error=abort`. Then import stops at the first such game, and the database is left as it was, or isn't created. If the PGN file or stdin can't be read part way, import stops the same way, whichever `--on-error` you pass. A [name-frequency overflow](https://github.com/intermezzo-chess/scidtopgn/blob/main/docs/COMPATIBILITY.md#name-frequencies-and-the-storage-limit) also stops import under either policy and discards the whole batch, including earlier accepted games.
 
 Appending writes the name and index files in a temporary directory beside the database, and replaces the originals only once both are complete. If that fails, for example because the disk is full, the two files are as they were and the database reads the same games as before. Running the import again doesn't duplicate any game. The new games' records may stay at the end of the game file as unused bytes, which SCID's Compact games command removes.
 
@@ -130,7 +130,7 @@ Import reads the same PGN notation as SCID, such as `0-0`, `ed` for `exd5`, `e2-
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors or skipped games. Can be combined with `--verbose` only together with `--log` |
 | `--log` | - | No | - | Also append warnings and errors to this file, and with `--verbose` progress and a summary. See [Log file](#log-file) |
 
-With `--quiet` and the default `--on-error skip`, import doesn't report the games it skips, and it still exits with status 0. Add `--log` to keep a record of them, or use `--on-error abort` to make a bad game an error.
+With `--quiet` and the default `--on-error skip`, import doesn't report the games it skips for recoverable errors, and it still exits with status 0 if it otherwise succeeds. Fatal errors, including name-frequency overflow, still exit with status 1. Add `--log` to keep a record of them, or use `--on-error abort` to make a bad game an error.
 
 ### Database info
 

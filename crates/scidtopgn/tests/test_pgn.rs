@@ -1259,6 +1259,53 @@ fn test_pre_game_text_comes_before_the_first_comment() {
 }
 
 #[test]
+fn test_pre_game_text_with_braces_round_trips() {
+    for text in [
+        "plain } text",
+        "a } 1-0 b",
+        "}start",
+        "end}",
+        "}",
+        "}}",
+        "a } b } c",
+        "a } 1-0 {b",
+        "x { open",
+        "line one }\n} line two",
+        "no braces (or [brackets])",
+    ] {
+        let pgn = format!(
+            "{text}\n\n[Event \"A\"]\n[Result \"*\"]\n\n1. e4 $1 e5 *\n\n\
+             [Event \"B\"]\n[Result \"0-1\"]\n\n1. d4 0-1\n"
+        );
+        let games = parse_pgn(&pgn).unwrap();
+        assert_eq!(first_comments(&pgn), [Some(text.to_string()), None]);
+
+        // Each brace is written as a parenthesis, and the rest as it is.
+        let replaced = text.replace('{', "(").replace('}', ")");
+        let exported: String = games.iter().map(|game| game.to_pgn() + "\n").collect();
+        assert!(
+            exported.contains(&format!("\n{{{replaced}}} 1. e4 ! e5\n*\n")),
+            "{exported}"
+        );
+
+        let reimported = parse_pgn(&exported).unwrap();
+        assert_eq!(reimported.len(), 2, "{exported}");
+        for game in &reimported {
+            assert!(game.warnings.is_empty(), "{:?}", game.warnings);
+        }
+        // Like any comment, the text is read back without its line breaks.
+        let expected = replaced.replace('\n', " ");
+        assert_eq!(first_comments(&exported), [Some(expected), None]);
+        assert_eq!(sans(&reimported[0]), ["e4", "e5"]);
+        assert_eq!(node(&reimported[0], "e4").nags, [1]);
+        assert_eq!(reimported[0].result, GameResult::None);
+        assert_eq!(reimported[1].event, "B");
+        assert_eq!(sans(&reimported[1]), ["d4"]);
+        assert_eq!(reimported[1].result, GameResult::Black);
+    }
+}
+
+#[test]
 fn test_comments_between_games_are_skipped() {
     for comments in [
         "; a line comment\n",
@@ -1710,6 +1757,32 @@ fn test_stray_closing_brackets_give_warnings() {
         text: text.to_string(),
     };
     assert_eq!(warning_kinds(&game), ["}", "]", "}", "]", "}"].map(unknown));
+}
+
+#[test]
+fn test_stray_closing_brackets_before_first_move_give_warnings() {
+    // A `}` or `]` before the first move is skipped by the header loop,
+    // without the warning the same character gets after a move (#158).
+    for (movetext, expected) in [
+        ("} ] e4 e5 *", ["}", "]"].as_slice()),
+        ("]e4 e5 *", ["]"].as_slice()),
+        ("{Intro} ]e4 e5 *", ["]"].as_slice()),
+        ("! ]e4 e5 *", ["]"].as_slice()),
+    ] {
+        let game = parse_single_game(&pgn_game("", movetext)).unwrap();
+        assert_eq!(sans(&game), ["e4", "e5"], "{movetext}");
+        let unknown = |text: &str| PgnWarningKind::UnknownText {
+            text: text.to_string(),
+        };
+        assert_eq!(
+            warning_kinds(&game),
+            expected
+                .iter()
+                .map(|&text| unknown(text))
+                .collect::<Vec<_>>(),
+            "{movetext}"
+        );
+    }
 }
 
 #[test]
@@ -2260,4 +2333,42 @@ fn test_read_error_ends_the_games() {
 
     let mut parser = PgnParser::from_reader(FailingAfter(b"1. e4 e5"));
     assert!(matches!(parser.parse_game(), Err(Error::Io(_))));
+}
+
+#[test]
+fn test_dates_with_unknown_parts_round_trip() {
+    // Every combination of known and unknown parts, for both the game's
+    // date and its event date, survives export and import, written as SCID
+    // writes them: digits for a known part, `?`s for an unknown one.
+    for text in [
+        "????.??.??",
+        "????.??.06",
+        "????.05.??",
+        "????.05.06",
+        "2020.??.??",
+        "2020.??.06",
+        "2020.05.??",
+        "2020.05.06",
+    ] {
+        let pgn = format!(
+            "[Event \"E\"]\n[Date \"{text}\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n[EventDate \"{text}\"]\n\n1. e4 *\n"
+        );
+        let game = parse_single_game(&pgn).unwrap();
+        assert_eq!(game.date, Date::from_string(text), "{text}");
+        assert_eq!(game.event_date, Some(Date::from_string(text)), "{text}");
+
+        let exported = game.to_pgn();
+        assert!(
+            exported.contains(&format!("[Date \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+        assert!(
+            exported.contains(&format!("[EventDate \"{text}\"]")),
+            "{text}: exported as {exported}"
+        );
+
+        let reimported = parse_single_game(&exported).unwrap();
+        assert_eq!(reimported.date, game.date, "{text}");
+        assert_eq!(reimported.event_date, game.event_date, "{text}");
+    }
 }

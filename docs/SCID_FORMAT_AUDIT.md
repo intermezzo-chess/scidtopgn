@@ -84,6 +84,8 @@ foreach flag {D W B M E N P T K Q ! ? U 1 2 3 4 5 6} { sc_game flag $flag [incr 
 sc_base close $base
 ```
 
+The scidtopgn comparisons in the following frequency probe are historical, before [#156's fix](https://github.com/intermezzo-chess/scidtopgn/pull/162). Current scidtopgn writes [recount references and reject overflow](COMPATIBILITY.md#name-frequencies-and-the-storage-limit). The SCID vs. PC 4.26 results remain as recorded.
+
 `frequency` is a database of 8,388,607 games of player A against themselves, which [`format_probe_frequency.py`](../scid-cpp/tools/format_probe_frequency.py) writes. SCID opens it, and saves one more such game, with a frequency of 16,777,216. Opening the result then crashes SCID, with and without `-fast`. Importing `self.pgn` onto the first database with scidtopgn writes the same name file. Importing 32,769 copies of `self.pgn` onto the first database instead, with `sc_base import` or scidtopgn, gives a database that both open, whose player has the frequency 65,536:
 
 ```sh

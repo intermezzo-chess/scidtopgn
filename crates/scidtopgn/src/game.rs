@@ -766,6 +766,12 @@ impl Game {
     /// the result on a line of its own. `"` and `\` in tag values are
     /// escaped as `\"` and `\\`.
     ///
+    /// A brace comment can't hold `}`, and PGN has no escape for it, so each
+    /// `{` in a comment is written as `(` and each `}` as `)`, as SCID vs.
+    /// PC's PGN window writes them. The comment is read back with those
+    /// replacements, and its text can't end it early. The stored comment
+    /// isn't changed.
+    ///
     /// # Examples
     ///
     /// ```
@@ -912,7 +918,7 @@ impl Game {
     /// follows a comment or a variation, as the PGN export format requires.
     fn line_tokens(&self, start_idx: usize, mut ply: u64, tokens: &mut Vec<String>) {
         if let Some(ref comment) = self.moves[start_idx].comment {
-            tokens.push(format!("{{{comment}}}"));
+            tokens.push(comment_token(comment));
         }
 
         let mut number_black_move = true;
@@ -943,7 +949,8 @@ impl Game {
             }
 
             if let Some(ref comment) = node.comment {
-                token.push_str(&format!(" {{{comment}}}"));
+                token.push(' ');
+                token.push_str(&comment_token(comment));
             }
             number_black_move = node.comment.is_some();
             tokens.push(token);
@@ -967,6 +974,15 @@ impl Game {
             idx = node.next;
         }
     }
+}
+
+/// `comment` as a brace comment, with each `{` written as `(` and each `}`
+/// as `)`, as SCID vs. PC's `sc_game pgn -stripbraces` writes them
+/// (`strConvertBraces` in `misc.cpp`). A `}` would end the comment, and the
+/// rest would be read as moves or a result.
+fn comment_token(comment: &str) -> String {
+    let text = comment.replace('{', "(").replace('}', ")");
+    format!("{{{text}}}")
 }
 
 /// The comment up to its first NUL byte. A comment ends at a NUL, as in
