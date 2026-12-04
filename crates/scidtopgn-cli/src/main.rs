@@ -465,7 +465,7 @@ impl Staging {
         for ext in ["sg4", "sn4", "si4"] {
             let path = database.with_extension(ext);
             // A broken link replaces no file.
-            let replaced = match path.metadata() {
+            let old_permissions = match path.metadata() {
                 Ok(metadata) => Some(metadata.permissions()),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
                 Err(err) => {
@@ -476,7 +476,7 @@ impl Staging {
                     )))
                 }
             };
-            permissions.push((ext, replaced));
+            permissions.push((ext, old_permissions));
         }
 
         let old = |ext: &str| self.dir.path().join("old").with_extension(ext);
@@ -494,10 +494,10 @@ impl Staging {
             }
         }
         if result.is_ok() {
-            for (ext, replaced) in permissions {
+            for (ext, old_permissions) in permissions {
                 let new = self.database().with_extension(ext);
-                if let Some(replaced) = replaced {
-                    result = std::fs::set_permissions(&new, replaced);
+                if let Some(old_permissions) = old_permissions {
+                    result = std::fs::set_permissions(&new, old_permissions);
                     if result.is_err() {
                         break;
                     }
