@@ -34,7 +34,7 @@ Export skips games that SCID has logically deleted. `--count` counts every store
 | `--count` | - | No | - | Print the number of stored games, including logically deleted games, and exit. With [search options](/cli/search/), the number of games that match |
 | `--games` | - | No | all | Export only these games, such as `10-20` or `1-5,8`. With search options, a game must also match them. Can't be combined with `--count` |
 | `--overwrite` | - | No | - | Overwrite the output file if it already exists |
-| `--verbose` | `-v` | No | - | Show progress at each 10% of the PGN file read, or, from stdin, the number of games read once a second, and a summary |
+| `--verbose` | `-v` | No | - | Show progress at each 10% of the games selected, the number of games a search matched, and a summary |
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors. Can be combined with `--verbose` only together with `--log` |
 | `--log` | - | No | - | Also append warnings and errors to this file, and with `--verbose` progress and a summary. See [Log file](/cli/reporting/#log-file) |
 
