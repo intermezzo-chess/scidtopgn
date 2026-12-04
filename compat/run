@@ -100,13 +100,16 @@ pgnscid() {
 }
 
 # check_db DB: the reference converter reads every game with no warnings,
-# into DB.pgn; scid-dump finds no problems; SCID vs. PC opens it.
+# into DB.pgn; scid-dump finds no problems; scidtopgn validate reports
+# nothing; SCID vs. PC opens it.
 check_db() {
   local name
   name=$(basename "$1")
   "$reference" "$1" > "$1.pgn" 2> "$1.reference.err" || die "the reference converter can't read $name"
   [[ ! -s $1.reference.err ]] || die "the reference converter warns about $name: $(head -n 1 "$1.reference.err")"
   "$dump" "$1" > "$1.dump" || die "scid-dump checks fail for $name: $(grep -m 1 '^!' "$1.dump")"
+  "$scidtopgn" validate "$1" 2> "$1.validate" || die "scidtopgn validate finds damage in $name: $(head -n 1 "$1.validate")"
+  ! grep -q '^Warning: ' "$1.validate" || die "scidtopgn validate warns about $name: $(grep -m 1 '^Warning: ' "$1.validate")"
   "$tcscid" "$tcl/open.tcl" "$1" > "$1.open" 2>&1 || die "SCID vs. PC can't open $name: $(head -n 1 "$1.open")"
 }
 

@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 
 use args::{Cli, Command, ExportArgs, ImportArgs, InfoArgs, MergeArgs, ValidateArgs};
 use report::{CountingReader, Log, Progress, ReadProgress, Reporter};
-use scidtopgn::{Database, Error, NameType, PgnParser};
+use scidtopgn::{Database, Error, GameProblem, NameType, PgnParser};
 
 fn main() -> ExitCode {
     let cli = Cli::parse_args();
@@ -558,34 +558,66 @@ fn info_command(args: &InfoArgs, reporter: &Reporter) -> Result<()> {
 }
 
 /// Reads every game, including logically deleted games, and warns about
-/// each one that can't be read. Exits with 1 if any can't.
+/// each one that can't be read, and about what makes SCID vs. PC refuse
+/// the database or a game. Exits with 1 if any game is damaged, or SCID
+/// refuses the names.
 fn validate_command(args: &ValidateArgs, reporter: &Reporter) -> Result<ExitCode> {
     let mut db = Database::open_read_only(&args.database)
         .with_context(|| format!("Failed to open database '{}'", args.database))?;
     warn_converted_names(reporter, db.converted_names());
 
+    let mut name_problems = 0u32;
+    for problem in db.name_order_problems() {
+        let effect = if problem.kind.scid_refuses() {
+            name_problems += 1;
+            "SCID can't open the database"
+        } else {
+            "SCID can fail to find names in the database"
+        };
+        reporter.warn(format_args!("{problem}, so {effect}"));
+    }
+
     let total = db.num_games();
     let mut damaged = 0u32;
     for i in 0..total {
-        let Err(err) = db.get_game(i) else {
+        let read = db.get_game(i).err();
+        let problems = db.game_problems(i)?;
+        if read.is_none() && problems.is_empty() {
             continue;
-        };
+        }
         damaged += 1;
         // Name the game here, so the line can say whether it is deleted.
-        let cause = match err {
-            Error::Game { source, .. } => anyhow::Error::new(*source),
-            other => anyhow::Error::new(other),
-        };
         let deleted = if db.get_entry(i).is_some_and(|e| e.get_delete_flag()) {
             " (deleted)"
         } else {
             ""
         };
-        reporter.warn(format_args!("SCID game {}{deleted}: {cause:#}", i + 1));
+        if let Some(err) = read {
+            let cause = match err {
+                Error::Game { source, .. } => anyhow::Error::new(*source),
+                other => anyhow::Error::new(other),
+            };
+            reporter.warn(format_args!("SCID game {}{deleted}: {cause:#}", i + 1));
+        }
+        for problem in problems {
+            let effect = match problem {
+                GameProblem::MissingName { .. } => "SCID can't open the database",
+                // A record that crosses a block, and any other problem of
+                // the game alone.
+                _ => "SCID can't read the game",
+            };
+            reporter.warn(format_args!(
+                "SCID game {}{deleted}: {problem}, so {effect}",
+                i + 1
+            ));
+        }
     }
 
-    reporter.notice(format_args!("{total} games checked, {damaged} damaged"));
-    Ok(if damaged == 0 {
+    let s = if name_problems == 1 { "" } else { "s" };
+    reporter.notice(format_args!(
+        "{total} games checked, {damaged} damaged, {name_problems} name problem{s}"
+    ));
+    Ok(if damaged == 0 && name_problems == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

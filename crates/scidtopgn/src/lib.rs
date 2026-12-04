@@ -88,7 +88,8 @@
 // writes a record's bytes, and `date` SCID's packed dates. `search` chooses
 // the games `Database::search_header` selects, `twins` the twin games
 // `Database::delete_twins` deletes, and `stored_line` the stored-line code
-// an index entry records. `replace` writes files beside a database and
+// an index entry records. `problem` describes what makes SCID refuse a
+// database that scidtopgn reads. `replace` writes files beside a database and
 // moves them into place. `pgn` reads PGN, which `pgn_input` decodes as it
 // is read, and `error` defines the errors.
 mod bytebuf;
@@ -105,6 +106,7 @@ mod nfile;
 mod pgn;
 mod pgn_input;
 mod position;
+mod problem;
 mod replace;
 mod search;
 mod stored_line;
@@ -121,6 +123,7 @@ pub use index::{Eco, IndexEntry, MAX_ELO, MAX_GAMES, SCID_VERSION};
 pub use mov::GameMove;
 pub use namebase::NameType;
 pub use pgn::{parse_pgn, parse_single_game, PgnParser, PgnWarning, PgnWarningKind};
+pub use problem::{GameProblem, NameField, NameOrderKind, NameOrderProblem};
 pub use search::{FlagMatch, HeaderFlags, HeaderSearch, DEFAULT_MAX_LENGTH};
 /// The chess library that provides the rules, positions, and moves.
 pub use shakmaty;
