@@ -234,6 +234,58 @@ fn test_nul_in_a_comment_between_tags_warns_in_line_order_with_a_corrected_fen()
 }
 
 #[test]
+fn test_nul_in_a_comment_warns_in_line_order_with_a_corrected_fen_and_later_tags() {
+    // Review on #163: the FEN tag is checked after the whole header is
+    // read, so its warning must still come before the warnings of the
+    // lines after it: the corrected FEN on line 2, the NUL on line 3, the
+    // rating on line 4, and the text that isn't UTF-8 on line 5.
+    let pgn = b"[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n\
+        [WhiteElo \"99999\"]\n[Black \"\xe9\"]\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+            PgnWarningKind::NotUtf8,
+        ]
+    );
+    assert_eq!(warning_lines(game), [2, 3, 4, 5]);
+}
+
+#[test]
+fn test_fen_warning_comes_before_the_warnings_of_later_tags() {
+    // Review on #163: a FEN warning used to follow the warning of a tag
+    // after the FEN tag.
+    let pgn = "[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n\
+        [WhiteElo \"99999\"]\n\n1. Kd1 *\n";
+    let game = parse_single_game(pgn).expect("Failed to parse PGN");
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(&game), [2, 3]);
+}
+
+#[test]
 fn test_parse_castling() {
     let pgn = r#"[Event "Test"]
 [Site "?"]

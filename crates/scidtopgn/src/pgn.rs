@@ -776,20 +776,13 @@ impl<'a> PgnParser<'a> {
     fn read_game(&mut self, pre_game_text: &str, pre_game_nul_line: Option<u32>) -> Result<Game> {
         self.games += 1;
         let mut game = Game::new();
-        // The warning for a NUL in the text before the game is recorded
-        // before the tags are read, so the game's warnings stay in line
-        // order, as `warn_not_utf8` assumes when it places its own warning
-        // among them.
-        if !pre_game_text.is_empty() {
-            if let Some(line) = pre_game_nul_line {
-                self.warn(&mut game, line, PgnWarningKind::NulInComment);
-            }
+        if let Some(line) = pre_game_nul_line {
+            self.warn(&mut game, line, PgnWarningKind::NulInComment);
         }
         let mut fen = None;
         let mut variant = None;
         let mut result_tag = None;
         let mut comments = Vec::new();
-        let mut comment_nul_lines = Vec::new();
         self.in_movetext = false;
         self.failed_header = FailedHeader::Broken;
         // Whether a tag of this header has been read. A malformed line
@@ -857,13 +850,10 @@ impl<'a> PgnParser<'a> {
                 Some('{') => {
                     // A comment after the tags comes before the first move.
                     // An unterminated one runs to the end of the input, so
-                    // there is nothing after it to read. Its NUL warning
-                    // is recorded only after the FEN tag is checked below,
-                    // in line order; warning here would put it before a
-                    // FEN warning for an earlier line.
+                    // there is nothing after it to read.
                     if let Ok((comment, nul_line)) = self.read_brace_comment() {
                         if let Some(line) = nul_line {
-                            comment_nul_lines.push(line);
+                            self.warn(&mut game, line, PgnWarningKind::NulInComment);
                         }
                         comments.push(comment);
                     }
@@ -912,13 +902,13 @@ impl<'a> PgnParser<'a> {
             }
             game.start_position = Some(chess);
         }
-        // The comments above were read before the FEN tag was checked,
-        // so the warnings for NULs in them are recorded only now, among
-        // the FEN warnings in line order, as `warn_not_utf8` assumes
-        // when it places its own warning among them.
-        for line in comment_nul_lines {
-            self.warn_in_line_order(&mut game, line, PgnWarningKind::NulInComment);
-        }
+        // The FEN tag is checked after the whole header is read, so its
+        // warnings can follow those of later lines. Putting the header's
+        // warnings in line order keeps them in input order, as
+        // `warn_not_utf8` assumes when it places its own warning among
+        // them. The sort is stable, so warnings on one line keep their
+        // order.
+        game.warnings.sort_by_key(|w| w.line);
 
         let start_idx = game.moves.len();
         let mut start = MoveNode::new();
@@ -927,7 +917,7 @@ impl<'a> PgnParser<'a> {
         game.first_move = Some(start_idx);
         game.current_move = Some(start_idx);
         if !pre_game_text.is_empty() {
-            game.append_comment(comment_up_to_nul(pre_game_text));
+            game.append_comment(pre_game_text);
         }
         for comment in &comments {
             game.append_comment(comment);
@@ -971,20 +961,6 @@ impl<'a> PgnParser<'a> {
         }
     }
 
-    /// Records a warning about the current game, among the game's
-    /// others in line order.
-    fn warn_in_line_order(&self, game: &mut Game, line: u32, kind: PgnWarningKind) {
-        let at = game.warnings.partition_point(|w| w.line <= line);
-        game.warnings.insert(
-            at,
-            PgnWarning {
-                game: self.games,
-                line,
-                kind,
-            },
-        );
-    }
-
     /// Records a warning if the game, read from `start` to the current
     /// position, had bytes that weren't valid UTF-8. The warning is placed
     /// among the game's others in line order.
@@ -994,7 +970,13 @@ impl<'a> PgnParser<'a> {
         let Some(&(_, line)) = not_utf8.get(i).filter(|&&(pos, _)| pos < self.pos) else {
             return;
         };
-        self.warn_in_line_order(game, line, PgnWarningKind::NotUtf8);
+        let at = game.warnings.partition_point(|w| w.line <= line);
+        let warning = PgnWarning {
+            game: self.games,
+            line,
+            kind: PgnWarningKind::NotUtf8,
+        };
+        game.warnings.insert(at, warning);
     }
 
     /// Reads a tag pair. Its tokens may be on separate lines.
