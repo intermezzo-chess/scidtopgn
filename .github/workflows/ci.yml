@@ -19,7 +19,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Bump deliberately. A newer toolchain can add lints. Keep in sync with
-  # STABLE_TOOLCHAIN in release.yml.
+  # STABLE_TOOLCHAIN in release.yml and pages.yml.
   STABLE_TOOLCHAIN: "1.99.1"
   # Keep in sync with `rust-version` in the root Cargo.toml.
   MSRV: "1.97.0"
@@ -109,8 +109,9 @@ jobs:
       - run: knope prepare-release --dry-run --verbose
 
   # Checks that SCID vs. PC reads what scidtopgn writes. See
-  # docs/SCID_COMPAT.md. SourceForge is contacted only when the tarball isn't
-  # cached, and the tools are rebuilt only when their cache misses.
+  # site/compatibility/testing.md. SourceForge is contacted only when the
+  # tarball isn't cached, and the tools are rebuilt only when their cache
+  # misses.
   compat:
     name: SCID compatibility
     runs-on: ubuntu-latest
@@ -145,13 +146,41 @@ jobs:
           key: scidvspc-tools-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('compat/build-scidvspc') }}
       - run: compat/run
 
+  # Builds the documentation site and the library's Rustdoc as pages.yml
+  # publishes them, and checks their links, fragments, and assets offline.
+  # It doesn't deploy. See site/README.md.
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Each page shows the date of its last commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.STABLE_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check
+
   # The only required check. Matrix entries can change without touching branch
   # protection. `always()` makes it run, and fail, when a needed job fails or
   # is skipped, because a skipped required check counts as passing.
   ci-success:
     name: ci-success
     if: always()
-    needs: [lint, test, msrv, scripts, changesets, compat]
+    needs: [lint, test, msrv, scripts, changesets, compat, docs]
     runs-on: ubuntu-latest
     steps:
       - name: Check that every job succeeded
