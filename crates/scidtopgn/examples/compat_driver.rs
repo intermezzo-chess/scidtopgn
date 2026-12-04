@@ -1,6 +1,6 @@
 //! Runs the library's delete, undelete, and update operations on a SCID
 //! database, which the CLI doesn't offer. `compat/run` uses it to change
-//! SCID-written databases; see `docs/SCID_COMPAT.md`.
+//! SCID-written databases; see `site/compatibility/testing.md`.
 //!
 //! Games are numbered from 1, as in SCID:
 //!

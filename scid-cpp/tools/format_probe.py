@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prints everything in a SCID database, reading the files only as
-docs/SCID_FORMAT.md and the documents it links to describe them.
+the pages of site/format/ describe them.
 
 The output is the same as that of format_probe.cpp, which uses SCID's own
 code. docs/SCID_FORMAT_AUDIT.md says how to run both. It checks every bound

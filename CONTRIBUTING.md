@@ -45,10 +45,9 @@ reference the issue the PR addresses.
   `nfile.rs` and `namebase.rs` handle the `.sn4` name base, and `gfile.rs`
   handles the `.sg4` game file. Move and game decoding live in `game.rs`,
   `mov.rs`, and `position.rs`. `database.rs` ties the
-  three files together. See [docs/SCID_FORMAT.md](docs/SCID_FORMAT.md)
-  for the binary layout. It describes the files as SCID vs. PC writes them;
-  scidtopgn's differences belong in
-  [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+  three files together. See [site/format/](site/format/) for the binary
+  layout. It describes the files as SCID vs. PC writes them; scidtopgn's
+  differences belong in [site/compatibility/](site/compatibility/).
 - **Chess rules come from [shakmaty](https://crates.io/crates/shakmaty).**
   Legality, SAN, check and mate, and FEN all use it. `position.rs` adds only
   SCID's piece numbering to a shakmaty position, and `mov.rs` only SCID's move
@@ -57,7 +56,7 @@ reference the issue the PR addresses.
   from SCID vs. PC's encoding and decoding sources. When there is a
   question about how SCID or PGN import and export should behave, such as
   which games to skip or how to encode a move, match `scid-cpp/src/main.cpp`.
-  [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#pgn-import-compared-with-scid) records where PGN import
+  [site/compatibility/pgn/](site/compatibility/pgn/) records where PGN import
   deliberately differs, and why. Update it when you change how PGN is read.
   `scidvspc/` is a local reference checkout and is not tracked.
 - **The library uses structured errors.** It returns `scidtopgn::Error`, which
@@ -114,7 +113,7 @@ How `one` and `five` were written isn't recorded.
 [docs/SCID_FORMAT_AUDIT.md](docs/SCID_FORMAT_AUDIT.md#fixtures) compares each
 fixture with what SCID vs. PC 4.26 writes.
 `notation.pgn` has one game per case in
-[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#pgn-import-compared-with-scid). `.gitignore` excludes `*.si4`, `*.sn4`, and `*.sg4` everywhere, so new
+[site/compatibility/pgn/](site/compatibility/pgn/). `.gitignore` excludes `*.si4`, `*.sn4`, and `*.sg4` everywhere, so new
 fixtures must be added with `git add -f`.
 
 `edge` covers variations, null moves, promotions, en passant, castling, and
@@ -155,8 +154,8 @@ are built with `-fsigned-char`, as SCID compares names as signed `char`s.
 
 `compat/run` checks that SCID vs. PC 4.26 reads what scidtopgn writes. CI runs
 it on every pull request. Run it yourself when you change how databases are
-written; [docs/SCID_COMPAT.md](docs/SCID_COMPAT.md) describes what it needs and
-what it checks.
+written; [site/compatibility/testing.md](site/compatibility/testing.md)
+describes what it needs and what it checks.
 
 ## The benchmark
 
@@ -164,6 +163,32 @@ what it checks.
 files, such as Caissabase, and checks that they grow in proportion to the
 number of games. Run it when you change how databases are imported, appended,
 opened, or exported; [docs/BENCHMARK.md](docs/BENCHMARK.md) describes it.
+
+## The documentation site
+
+The [documentation site](https://intermezzo-chess.github.io/scidtopgn/) is
+built from `site/` with Eleventy and the LibDoc starter, and deployed to
+GitHub Pages from `main`. Its Markdown pages are the only copy of the user
+guides, the format reference, and the compatibility documentation; the files
+in `docs/` that used to hold them are link pages. Update the pages when you
+change what they describe, such as a command's options, the format, or how
+scidtopgn differs from SCID. Contributor documents, such as this one,
+`docs/RUST.md`, and `docs/RELEASING.md`, stay in the repository.
+
+Building it needs Node.js 24, as `site/.nvmrc` says. Rust work doesn't:
+
+```sh
+cd site
+npm ci
+npm run dev      # serve the pages at http://localhost:8080/scidtopgn/, rebuilt on change
+npm run build    # build the site and the API reference into site/_site
+npm run check    # check its links, fragments, and assets
+```
+
+The Rust examples on the pages run as doctests of `crates/scidtopgn` with
+`cargo test`, and the command-line examples, in `console` blocks, as the test
+`crates/scidtopgn-cli/tests/site_examples.rs`. [site/README.md](site/README.md)
+describes how pages are written and checked, and how to upgrade LibDoc.
 
 ## Releasing
 
@@ -181,6 +206,7 @@ See [docs/RELEASING.md](docs/RELEASING.md).
 | `cargo fmt --all`                                       | Formats the workspace with rustfmt.                                                         |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lints the workspace and treats warnings as errors.                                 |
 | `cargo doc --workspace --no-deps --open`                | Builds and opens the API documentation.                                                     |
+| `npm ci && npm run build && npm run check` in `site/`   | Builds and checks the documentation site. See [The documentation site](#the-documentation-site). |
 | `knope document-change`                                 | Adds a changeset describing a change.                                                       |
 | `.github/scripts/run-tests`                             | Tests the release workflow's scripts in `.github/scripts/`.                                 |
 | `.github/scripts/check-changesets`                      | Checks the form of the changesets in `.changeset/`, as CI does.                             |

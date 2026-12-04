@@ -1,7 +1,7 @@
 // Prints everything in a SCID database as SCID's own code reads it: the
 // headers, each index entry, each name, and each game's record. The output
 // is the same as that of format_probe.py, which reads the files only as
-// docs/SCID_FORMAT.md and the documents it links to describe them, so the
+// the pages of site/format/ describe them, so the
 // two can be compared. docs/SCID_FORMAT_AUDIT.md says how to build and run
 // both, and what they were run on.
 //

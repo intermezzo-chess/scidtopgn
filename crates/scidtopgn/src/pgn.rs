@@ -6,7 +6,8 @@
 //! read in [`Game::warnings`].
 //!
 //! The parser reads the notations SCID reads, not only standard SAN.
-//! `docs/COMPATIBILITY.md` in the repository records where it differs from
+//! The PGN compatibility pages of the documentation site, from
+//! `site/compatibility/pgn/` in the repository, record where it differs from
 //! SCID, and why.
 
 use std::fmt;
@@ -29,7 +30,8 @@ use crate::Date;
 
 /// A problem in a PGN game that didn't stop the game from being read.
 ///
-/// `docs/COMPATIBILITY.md` lists the warnings and compares them with SCID. As
+/// [PGN compatibility](https://intermezzo-chess.github.io/scidtopgn/compatibility/pgn/#warnings)
+/// lists the warnings and compares them with SCID. As
 /// for [`Error`](crate::Error), the text that `Display` writes can change in
 /// any release.
 #[derive(Debug, Clone, PartialEq, Eq)]

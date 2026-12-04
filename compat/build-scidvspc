@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the source of SCID vs. PC 4.26, checks its SHA-256, and builds
 # its pgnscid and tcscid (the Tcl-only build, without Tk) into
-# <work>/scidvspc/bin. compat/run calls it; see docs/SCID_COMPAT.md.
+# <work>/scidvspc/bin. compat/run calls it; see site/compatibility/testing.md.
 #
 # Usage: compat/build-scidvspc [<work>]
 #
