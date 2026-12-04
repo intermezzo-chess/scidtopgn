@@ -169,7 +169,7 @@ Warning: SCID game 5 (deleted): Game data at byte 710, 166 bytes long, is past t
 
 | Problem | SCID | Counts as |
 |---------|------|-----------|
-| Two neighbouring names of a kind that start with the same byte are out of order, or are the same name | Refuses to open the database | A name problem |
+| Two neighbouring names of a kind that start with the same byte are out of order, or are the same name, which they are for SCID if they differ only after a NUL byte | Refuses to open the database | A name problem |
 | A game's player, event, site, or round ID that no name has | Refuses to open the database | A damaged game |
 | A game's record crosses a block of 131,072 bytes in the game file | Reports the game as corrupt | A damaged game |
 | A name starts with a lower byte than the name stored before it | Opens the database, but can fail to find names in it | A warning only |

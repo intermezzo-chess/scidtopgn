@@ -17,7 +17,8 @@ use crate::namebase::NameType;
 /// that break this order or are the same. Names with different first bytes
 /// out of order are a [`NameOrderKind::FirstByte`] problem. The comparison
 /// is of the bytes the file stores, so a name stored once as Latin-1 and
-/// once as UTF-8 isn't stored twice.
+/// once as UTF-8 isn't stored twice. SCID reads a name only up to its first
+/// NUL byte, so names that differ only after one are the same to it.
 ///
 /// [`Database::name_order_problems`](crate::Database::name_order_problems)
 /// lists them.
@@ -41,8 +42,8 @@ pub enum NameOrderKind {
     /// Both names start with the same byte, and the second sorts before the
     /// first. SCID refuses to open the database.
     OutOfOrder,
-    /// The two names have the same bytes. SCID refuses to open the
-    /// database.
+    /// The two names are the same to SCID: they have the same bytes before
+    /// their first NUL byte, if any. SCID refuses to open the database.
     Repeated,
     /// The second name starts with a lower byte than the first. SCID opens
     /// the database, but can fail to find names in it.
@@ -74,9 +75,13 @@ impl fmt::Display for NameOrderProblem {
             NameOrderKind::OutOfOrder => {
                 write!(f, "{name_type} names \"{previous}\" and \"{name}\" are out of order")
             }
-            NameOrderKind::Repeated => {
+            NameOrderKind::Repeated if previous == name => {
                 write!(f, "{name_type} name \"{name}\" is stored twice")
             }
+            NameOrderKind::Repeated => write!(
+                f,
+                "{name_type} names \"{previous}\" and \"{name}\" are the same before a NUL byte"
+            ),
             NameOrderKind::FirstByte => write!(
                 f,
                 "{name_type} name \"{name}\" comes after \"{previous}\", which starts with a higher byte"
@@ -222,8 +227,21 @@ mod tests {
             r#"player names "B" and "A" are out of order"#
         );
         assert_eq!(
-            problem(NameOrderKind::Repeated).to_string(),
+            NameOrderProblem {
+                previous: "A".into(),
+                ..problem(NameOrderKind::Repeated)
+            }
+            .to_string(),
             r#"player name "A" is stored twice"#
+        );
+        assert_eq!(
+            NameOrderProblem {
+                previous: "A\0a".into(),
+                name: "A\0b".into(),
+                ..problem(NameOrderKind::Repeated)
+            }
+            .to_string(),
+            "player names \"A\0a\" and \"A\0b\" are the same before a NUL byte"
         );
         assert_eq!(
             problem(NameOrderKind::FirstByte).to_string(),

@@ -553,13 +553,7 @@ fn stored_name(name: &str) -> &str {
 /// rejects a file that breaks the order within a tree, and can't look
 /// names up in one that breaks the order of first bytes.
 fn scid_order(a: &[u8], b: &[u8]) -> Ordering {
-    first_byte_order(a, b).then_with(|| signed_order(a, b))
-}
-
-/// Compares two names' first bytes as unsigned, as SCID orders its trees.
-/// An empty name comes first.
-fn first_byte_order(a: &[u8], b: &[u8]) -> Ordering {
-    a.first().cmp(&b.first())
+    a.first().cmp(&b.first()).then_with(|| signed_order(a, b))
 }
 
 /// Compares two names as SCID's `strCompare` does with a signed `char`: as
@@ -573,8 +567,18 @@ fn signed_order(a: &[u8], b: &[u8]) -> Ordering {
 
 /// Returns what is wrong with the order of `previous` and `name`, stored in
 /// that order, as SCID checks it: within names of the same first byte.
+///
+/// SCID reads each name as a C string, so it sees only the bytes before the
+/// first NUL, and an empty name's first byte is 0.
 fn order_problem(previous: &[u8], name: &[u8]) -> Option<NameOrderKind> {
-    match first_byte_order(previous, name) {
+    fn as_scid_sees(name: &[u8]) -> &[u8] {
+        name.split(|&byte| byte == 0).next().unwrap_or_default()
+    }
+    fn first_byte(name: &[u8]) -> u8 {
+        name.first().copied().unwrap_or(0)
+    }
+    let (previous, name) = (as_scid_sees(previous), as_scid_sees(name));
+    match first_byte(previous).cmp(&first_byte(name)) {
         Ordering::Less => None,
         Ordering::Greater => Some(NameOrderKind::FirstByte),
         Ordering::Equal => match signed_order(previous, name) {
@@ -1466,6 +1470,25 @@ mod tests {
             order_problems_of(&[b"A1", b"A2", b"B1", b"A3", b"B2", b"B3"]),
             [problem(FirstByte, "B1", "A3")]
         );
+        // SCID reads names as C strings, up to the first NUL byte, and an
+        // empty name's first byte is 0.
+        assert_eq!(
+            order_problems_of(&[b"A\0a", b"A\0b"]),
+            [problem(Repeated, "A\0a", "A\0b")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"A", b"A\0b"]),
+            [problem(Repeated, "A", "A\0b")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"", b"\0"]),
+            [problem(Repeated, "", "\0")]
+        );
+        assert_eq!(
+            order_problems_of(&[b"Ab\0", b"Aa"]),
+            [problem(OutOfOrder, "Ab\0", "Aa")]
+        );
+        assert_eq!(order_problems_of(&[b"\0z", b"A"]), []);
         // Each pair is reported.
         assert_eq!(
             order_problems_of(&[b"Ac", b"Ab", b"Ab", b"Aa"]),

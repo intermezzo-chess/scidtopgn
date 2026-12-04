@@ -3509,6 +3509,24 @@ fn test_cli_validate_reports_names_scid_refuses() {
         )),
         true,
     );
+    // SCID reads a name up to its first NUL byte, and an empty name's
+    // first byte is 0.
+    check(
+        "nul",
+        &[b"A\0a", b"A\0b"],
+        Some(format!(
+            "player names \"A\0a\" and \"A\0b\" are the same before a NUL byte, {refuses}"
+        )),
+        true,
+    );
+    check(
+        "empty",
+        &[b"", b"\0"],
+        Some(format!(
+            "player names \"\" and \"\0\" are the same before a NUL byte, {refuses}"
+        )),
+        true,
+    );
     // SCID opens it, so this is a warning only.
     check(
         "firstbyte",
