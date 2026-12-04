@@ -21,7 +21,7 @@ It reads every `*.pgn` file in `<pgn-dir>`, in the numeric order of their names 
 | `--memory-limit MB` | Half the machine's RAM | The most memory an operation may use. An operation that uses more is stopped |
 
 - **Work directory.** Everything is written under `target/bench`, or `$BENCH_WORK` if set. Each run replaces `run/` there. It needs free disk space of about 4 times the size of the input, and it refuses to start without it. For Caissabase, that's about 14 GB.
-- **SCID vs. PC.** `pgnscid` and `tcscid` are built by `compat/build-scidvspc` where `compat/run` keeps them, in `target/compat` or `$COMPAT_WORK`, so the two scripts share them. [SCID_COMPAT.md](SCID_COMPAT.md#prerequisites) lists what building them needs.
+- **SCID vs. PC.** `pgnscid` and `tcscid` are built by `compat/build-scidvspc` where `compat/run` keeps them, in `target/compat` or `$COMPAT_WORK`, so the two scripts share them. [How compatibility is tested](https://intermezzo-chess.github.io/scidtopgn/compatibility/testing/#prerequisites) lists what building them needs.
 - **Toolchain.** The workspace's `rust-version` applies. Set `CARGO` to choose a toolchain, such as `CARGO="cargo +1.99.1" bench/run <pgn-dir>`.
 - **Platforms.** It has been run on macOS. It has code for Linux, where the measurements need GNU time at `/usr/bin/time`, such as from `apt-get install time`, but it hasn't been run there yet. It doesn't run on Windows. #126 covers both.
 - **Duration.** All of Caissabase takes about half an hour on an Apple M1 Max. A run on a few of its files, such as a directory with links to `1.pgn`, `2.pgn`, and `3.pgn`, takes under a minute, and checks the script itself.
@@ -56,7 +56,7 @@ Each operation's time is its wall time, and its memory its peak resident set siz
 | SCID vs. PC | It opens both databases after the append, and reads as many games in each as scidtopgn reported |
 | 1.e4 | SCID vs. PC's tree search finds as many games in both databases, apart from the explained difference |
 
-`pgnscid` and scidtopgn import some PGN differently on purpose, as [COMPATIBILITY.md](COMPATIBILITY.md#pgn-import-compared-with-scid) describes, so their game counts can differ.
+`pgnscid` and scidtopgn import some PGN differently on purpose, as [PGN compatibility](https://intermezzo-chess.github.io/scidtopgn/compatibility/pgn/) describes, so their game counts can differ.
 
 ### The import one at a time
 

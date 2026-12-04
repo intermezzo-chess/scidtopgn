@@ -1,5 +1,5 @@
 // Prints every index entry and name of a SCID database, then checks the
-// database with SCID's own code. compat/run uses it; see docs/SCID_COMPAT.md.
+// database with SCID's own code. compat/run uses it; see site/compatibility/testing.md.
 //
 // Build it with CMake, as the reference converter (CONTRIBUTING.md), and run
 // it from the repository root:

@@ -1027,8 +1027,8 @@ fn failure(error: &Error) -> String {
     }
 }
 
-/// Each game in `tests/data/notation.pgn` is a case in `docs/COMPATIBILITY.md`,
-/// named by its `Event` tag. The document records how SCID reads the same
+/// Each game in `tests/data/notation.pgn` is a case in `site/compatibility/pgn/`,
+/// named by its `Event` tag. The pages record how SCID reads the same
 /// file.
 #[test]
 fn test_notation_fixture() {

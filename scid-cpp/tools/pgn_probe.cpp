@@ -2,7 +2,7 @@
 // parser reports an error for it, the game as the parser reads it, and the
 // messages it logs. The reference converter skips a game with an error. SCID
 // vs. PC's own importers don't look at it.
-// docs/COMPATIBILITY.md compares this output with scidtopgn's behavior.
+// site/compatibility/pgn/ compares this output with scidtopgn's behavior.
 //
 // Build and run from the repository root:
 //
@@ -12,7 +12,7 @@
 //   ./pgn_probe tests/data/notation.pgn
 
 // Define PROBE_TCL to build it with the sources of SCID vs. PC 4.26, whose
-// parser needs Tcl; docs/COMPATIBILITY.md has the command.
+// parser needs Tcl; site/compatibility/testing.md has the command.
 #ifdef PROBE_TCL
 #include <tcl.h>
 #endif

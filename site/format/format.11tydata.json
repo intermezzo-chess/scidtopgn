@@ -1,0 +1,5 @@
+{
+    "layout": "scidtopgn_page.liquid",
+    "templateEngineOverride": "md",
+    "date": "git Last Modified"
+}

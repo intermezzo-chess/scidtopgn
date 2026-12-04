@@ -76,7 +76,7 @@ if(ZLIB_FOUND)
     target_link_libraries(scidtopgn PRIVATE ${ZLIB_LIBRARIES})
 endif()
 
-# Checks a database with SCID's code, for compat/run (docs/SCID_COMPAT.md)
+# Checks a database with SCID's code, for compat/run (site/compatibility/testing.md)
 add_executable(scid-dump ${CMAKE_SOURCE_DIR}/tools/scid_dump.cpp)
 target_link_libraries(scid-dump PRIVATE scid_core ${ZLIB_LIBRARIES})
 

@@ -75,7 +75,7 @@
 //! Games are numbered from 0 in this API and from 1 in error messages. The
 //! [file format description] gives the binary layout of each file.
 //!
-//! [file format description]: https://github.com/intermezzo-chess/scidtopgn/blob/main/docs/SCID_FORMAT.md
+//! [file format description]: https://intermezzo-chess.github.io/scidtopgn/format/
 
 #![warn(missing_docs)]
 #![warn(unreachable_pub)]
@@ -128,6 +128,37 @@ pub use search::{FlagMatch, HeaderFlags, HeaderSearch, DEFAULT_MAX_LENGTH};
 /// The chess library that provides the rules, positions, and moves.
 pub use shakmaty;
 pub use twins::{DeleteTwin, TwinOptions};
+
+// The Rust examples of the documentation site, which rustdoc runs as
+// doctests. Each page with a `rust` code block is listed here, and
+// `npm run check` in site/ checks that none is missing. See site/README.md.
+#[cfg(doctest)]
+mod site_examples {
+    #[doc = include_str!("../../../site/getting-started/library-quick-start.md")]
+    struct GettingStartedLibraryQuickStart;
+    #[doc = include_str!("../../../site/library/compact.md")]
+    struct LibraryCompact;
+    #[doc = include_str!("../../../site/library/delete.md")]
+    struct LibraryDelete;
+    #[doc = include_str!("../../../site/library/errors.md")]
+    struct LibraryErrors;
+    #[doc = include_str!("../../../site/library/export.md")]
+    struct LibraryExport;
+    #[doc = include_str!("../../../site/library/open.md")]
+    struct LibraryOpen;
+    #[doc = include_str!("../../../site/library/pgn.md")]
+    struct LibraryPgn;
+    #[doc = include_str!("../../../site/library/read.md")]
+    struct LibraryRead;
+    #[doc = include_str!("../../../site/library/save.md")]
+    struct LibrarySave;
+    #[doc = include_str!("../../../site/library/search.md")]
+    struct LibrarySearch;
+    #[doc = include_str!("../../../site/library/threads.md")]
+    struct LibraryThreads;
+    #[doc = include_str!("../../../site/library/write.md")]
+    struct LibraryWrite;
+}
 
 /// This crate's version, such as `0.1.0`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
