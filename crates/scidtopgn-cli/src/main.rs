@@ -721,6 +721,41 @@ mod tests {
         assert_eq!(file_names(temp.path()), ["db.sg4", "db.si4", "db.sn4"]);
     }
 
+    /// The new files placed before the failure are read-only too, and
+    /// Windows doesn't rename a file over a read-only one.
+    #[test]
+    fn staging_puts_back_a_read_only_database_if_a_file_cant_be_moved() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("db");
+        write_database(&target, "old");
+        std::fs::write(target.with_extension("stc"), "old stc").unwrap();
+        for ext in DATABASE_EXTENSIONS {
+            let path = target.with_extension(ext);
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+
+        assert!(incomplete_staging(&target)
+            .finish(&target, &["stc"])
+            .is_err());
+
+        let old = ["old si4", "old sn4", "old sg4"].map(|s| Some(s.to_owned()));
+        assert_eq!(read_database(&target), old);
+        for ext in DATABASE_EXTENSIONS {
+            let permissions = std::fs::metadata(target.with_extension(ext))
+                .unwrap()
+                .permissions();
+            assert!(permissions.readonly(), "{ext}");
+        }
+        let stc = std::fs::read_to_string(target.with_extension("stc")).unwrap();
+        assert_eq!(stc, "old stc");
+        assert_eq!(
+            file_names(temp.path()),
+            ["db.sg4", "db.si4", "db.sn4", "db.stc"]
+        );
+    }
+
     #[test]
     fn staging_refuses_to_replace_a_directory() {
         let temp = tempfile::tempdir().unwrap();
