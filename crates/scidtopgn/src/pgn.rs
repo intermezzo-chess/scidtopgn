@@ -668,6 +668,80 @@ impl<'a> PgnParser<'a> {
         }
     }
 
+    /// Whether the line starting at the current `[` is a well-formed tag:
+    /// `read_tag` reads it. Only called with the parser at a `[`.
+    fn at_well_formed_tag_line(&mut self) -> bool {
+        let (pos, line) = (self.pos, self.line);
+        let well_formed = self.read_tag().is_ok();
+        self.rewind(pos, line);
+        well_formed
+    }
+
+    /// Whether the line starting at the current `[` is a broken tag,
+    /// decided by how far the tag parser gets over the line, as
+    /// [`tag_ahead_is_broken`](Self::tag_ahead_is_broken) reads it. Only
+    /// called with the parser at a `[`.
+    fn at_broken_tag_line(&mut self) -> bool {
+        let (pos, line) = (self.pos, self.line);
+        let broken = self.tag_ahead_is_broken();
+        self.rewind(pos, line);
+        broken
+    }
+
+    /// Whether the tag starting at the current `[` is broken: the tag
+    /// parser reads a name from it — any characters but whitespace or
+    /// `]`, as [`read_tag_name`](Self::read_tag_name) reads one — and
+    /// reaches the value: its opening quote, the `]` where the value
+    /// belongs (`[Site]`), or one unquoted word followed by the `]` or
+    /// the end of the line (`[Site unquoted]`). A line the parser reads
+    /// no tag out of isn't a broken tag: in `[Note: see below]` the
+    /// words after the first are prose, not a value. A line whose name
+    /// is one of the PGN standard's tag names is a broken tag however
+    /// its value reads: `[Event World Championship]` is a tag with its
+    /// quotes missing, not prose, and in `[Event"Bad"]` the quote
+    /// didn't begin a value only because its whitespace is missing.
+    fn tag_ahead_is_broken(&mut self) -> bool {
+        self.advance();
+        self.skip_whitespace();
+        let name = self.read_tag_name();
+        if name.is_empty() {
+            return false;
+        }
+        // A quote inside the name means the quote didn't begin a value
+        // after a name — unless the part before it is a standard tag
+        // name, so `[Event"Bad"]` is a tag with its whitespace missing.
+        if let Some((before_quote, _)) = name.split_once('"') {
+            return is_standard_tag_name(before_quote);
+        }
+        self.skip_whitespace();
+        match self.peek() {
+            // The value began, or there is no value: a tag either way,
+            // however the rest of it reads.
+            Some('"') | Some(']') => true,
+            // An unquoted value: a tag if it is the line's last word —
+            // or if the name is a standard tag's, however many words
+            // the value has: word count alone must not decide that a
+            // standard tag is prose.
+            Some(_) => {
+                if is_standard_tag_name(&name) {
+                    loop {
+                        self.read_tag_name();
+                        self.skip_line_whitespace();
+                        if matches!(self.peek(), Some(']') | Some('\n') | None) {
+                            break;
+                        }
+                    }
+                    true
+                } else {
+                    self.read_tag_name();
+                    self.skip_line_whitespace();
+                    matches!(self.peek(), Some(']') | Some('\n') | None)
+                }
+            }
+            None => false,
+        }
+    }
+
     /// Skips the rest of a game that failed to parse, up to the next tag
     /// line outside a comment. If the game failed in its tags, its remaining
     /// tag lines are skipped first; a failed tag leaves the parser just after
