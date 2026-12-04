@@ -443,8 +443,8 @@ impl Staging {
     ///
     /// The files already at `database` are moved into the directory first,
     /// and removed with it. If a file can't be moved or its permissions set,
-    /// they are put back and the new files placed so far are removed, so
-    /// that `database` is as it was. If that fails too, the directory is
+    /// the new files placed so far are moved back into the directory and the
+    /// old ones put back, so that `database` is as it was. If that fails too, the directory is
     /// kept, so that no file of the old database is lost. A directory at one
     /// of the paths is an error, and nothing is moved, because removing it
     /// would remove what it holds. So is a file whose permissions can't be
@@ -513,11 +513,16 @@ impl Staging {
             return Ok(());
         };
 
+        // The new files go back into the directory, to be removed with it,
+        // rather than being renamed over: Windows doesn't rename a file over
+        // one that is read-only, as a new file is if it replaced one.
         let mut restored = true;
         for ext in placed {
-            if !moved_aside.contains(&ext) {
-                restored &= std::fs::remove_file(database.with_extension(ext)).is_ok();
-            }
+            restored &= std::fs::rename(
+                database.with_extension(ext),
+                self.database().with_extension(ext),
+            )
+            .is_ok();
         }
         for ext in moved_aside {
             restored &= std::fs::rename(old(ext), database.with_extension(ext)).is_ok();
