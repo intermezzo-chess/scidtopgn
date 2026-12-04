@@ -2877,6 +2877,97 @@ fn test_cli_merge_replaces_an_existing_database_only_with_overwrite() {
     );
 }
 
+/// Imports the five games of `tests/data/five.pgn` into a new database at
+/// `db`.
+fn import_five(db: &Path) {
+    let output = cli()
+        .args(["import", "tests/data/five.pgn", "-o"])
+        .arg(db)
+        .output()
+        .expect("Failed to run CLI");
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Replaces the database at `db` with the one game of `tests/data/one`, by
+/// running `command`, `import` or `merge`, with `--overwrite`.
+fn overwrite(command: &str, db: &Path) {
+    let source = if command == "import" {
+        "tests/data/one.pgn"
+    } else {
+        "tests/data/one"
+    };
+    let output = cli()
+        .args([command, source, "-o"])
+        .arg(db)
+        .arg("--overwrite")
+        .output()
+        .expect("Failed to run CLI");
+    assert!(output.status.success(), "{command}: {output:?}");
+    assert_eq!(count(db), "1 games\n", "{command}");
+}
+
+fn count(db: &Path) -> String {
+    let output = cli()
+        .arg(db)
+        .arg("--count")
+        .output()
+        .expect("Failed to run CLI");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).expect("Output should be UTF-8")
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cli_overwrite_keeps_the_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    let modes = [("si4", 0o600), ("sn4", 0o640), ("sg4", 0o604)];
+    for command in ["import", "merge"] {
+        let db = temp.path().join(command);
+        import_five(&db);
+        for (ext, mode) in modes {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(db.with_extension(ext), permissions)
+                .expect("Failed to set permissions");
+        }
+
+        overwrite(command, &db);
+        for (ext, mode) in modes {
+            let permissions = std::fs::metadata(db.with_extension(ext))
+                .expect("Failed to read permissions")
+                .permissions();
+            assert_eq!(permissions.mode() & 0o777, mode, "{command} {ext}");
+        }
+    }
+}
+
+#[test]
+fn test_cli_overwrite_replaces_read_only_files_with_read_only_ones() {
+    let temp = TempDir::new().expect("Failed to create temp dir");
+    for command in ["import", "merge"] {
+        let dir = temp.path().join(command);
+        std::fs::create_dir(&dir).expect("Failed to create directory");
+        let db = dir.join("db");
+        import_five(&db);
+        let _read_only = ReadOnlyFiles::new(&db);
+
+        overwrite(command, &db);
+        for ext in ["si4", "sn4", "sg4"] {
+            let permissions = std::fs::metadata(db.with_extension(ext))
+                .expect("Failed to read permissions")
+                .permissions();
+            assert!(permissions.readonly(), "{command} {ext}");
+        }
+        // The old files are removed with the staging directory.
+        assert_eq!(
+            file_names(&dir),
+            ["db.sg4", "db.si4", "db.sn4"],
+            "{command}"
+        );
+    }
+}
+
 #[test]
 fn test_cli_merge_refuses_a_target_that_is_a_source() {
     let temp = TempDir::new().expect("Failed to create temp dir");

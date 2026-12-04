@@ -124,7 +124,7 @@ Import reads the same PGN notation as SCID, such as `0-0`, `ed` for `exd5`, `e2-
 |----------|-------|----------|---------|-------------|
 | `pgn_file` | - | Yes | - | PGN file to import (use `-` for stdin) |
 | `--output` | `-o` | Yes | - | Output database path (without file extension) |
-| `--overwrite` | - | No | - | Overwrite existing database instead of appending. Also removes its SCID tree cache (`.stc`), which would be out of date |
+| `--overwrite` | - | No | - | Overwrite existing database instead of appending. The new files keep the old files' permissions, so a read-only file is replaced by a read-only one. Also removes its SCID tree cache (`.stc`), which would be out of date |
 | `--on-error` | - | No | `skip` | Error handling strategy: `skip` or `abort` |
 | `--verbose` | `-v` | No | - | Show progress at each 10% of the PGN file read, or, from stdin, the number of games read once a second, and a summary |
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors or skipped games. Can be combined with `--verbose` only together with `--log` |
@@ -197,7 +197,7 @@ scidtopgn merge db1 db2 -o merged --overwrite       # replace merged
 
 `merge` copies every game of the source databases into a new database, in the order the sources are given and each source's games in order, as SCID's `scmerge` does. It copies each game as stored, without converting it to PGN and back, so the merged games are the same as the sources' games, and logically deleted games are copied and stay deleted. Only the names are rewritten: the new database holds each name its games use, stored as UTF-8, with frequencies that count its games. Like `scmerge`, it gives the new database no description and no custom flag names.
 
-The sources aren't changed, and can be read-only. If the output database exists, `merge` refuses unless you pass `--overwrite`, and an output database that is also a source is always an error. The new database is written beside the output path and moved into place only once it is complete, so if a source can't be opened or read, or the games don't fit in one SCID database, `merge` leaves no database behind and an existing one unchanged. Replacing a database also removes its SCID tree cache (`.stc`), which would be out of date.
+The sources aren't changed, and can be read-only. If the output database exists, `merge` refuses unless you pass `--overwrite`, and an output database that is also a source is always an error. The new database is written beside the output path and moved into place only once it is complete, so if a source can't be opened or read, or the games don't fit in one SCID database, `merge` leaves no database behind and an existing one unchanged. Replacing a database also removes its SCID tree cache (`.stc`), which would be out of date. The new files keep the permissions of the files they replace, so a read-only file is replaced by a read-only one.
 
 #### Merge arguments
 

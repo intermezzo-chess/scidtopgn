@@ -1321,6 +1321,57 @@ fn test_create_under_a_file_names_the_index_file() {
     assert!(matches!(err, Error::File { .. }), "{err:?}");
 }
 
+/// `create` truncates the files of an existing database in place, so they
+/// keep their permissions.
+#[cfg(unix)]
+#[test]
+fn test_create_keeps_the_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let modes = [("si4", 0o600), ("sn4", 0o640), ("sg4", 0o604)];
+    for (ext, mode) in modes {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(path.with_extension(ext), permissions).unwrap();
+    }
+
+    drop(Database::create(&path).unwrap());
+
+    for (ext, mode) in modes {
+        let permissions = std::fs::metadata(path.with_extension(ext))
+            .unwrap()
+            .permissions();
+        assert_eq!(permissions.mode() & 0o777, mode, "{ext}");
+    }
+    assert_opens_empty(&path);
+}
+
+#[test]
+fn test_create_refuses_a_read_only_index_file() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let si4 = path.with_extension("si4");
+    let _read_only = ReadOnlyFiles::with_extensions(&path, &["si4"]);
+    // Root can write to a read-only file.
+    if std::fs::OpenOptions::new().write(true).open(&si4).is_ok() {
+        return;
+    }
+
+    let err = Database::create(&path).map(drop).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::File {
+                file: crate::DatabaseFile::Index,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(Database::open_read_only(&path).unwrap().num_games(), 5);
+}
+
 /// The raw index entries of the database at `path`.
 fn raw_entries(path: &std::path::Path) -> Vec<Vec<u8>> {
     let si4 = std::fs::read(path.with_extension("si4")).unwrap();
