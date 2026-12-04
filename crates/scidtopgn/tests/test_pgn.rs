@@ -2237,6 +2237,21 @@ fn test_a_255_byte_value_warns_on_each_line_that_sets_it() {
 }
 
 #[test]
+fn test_a_255_byte_value_dropped_past_the_40th_name_warns_only_once() {
+    // The tag isn't stored, so only the warning that drops it is given.
+    let mut tags = numbered_tags(40);
+    tags.push(format!("[Extra \"{}\"]", "a".repeat(255)));
+    let game = game_with_tag_lines(&tags);
+    assert!(game.find_tag("Extra").is_none());
+    assert_eq!(
+        warning_kinds(&game),
+        [PgnWarningKind::TooManyTags {
+            name: "Extra".to_string(),
+        }]
+    );
+}
+
+#[test]
 fn test_a_255_byte_value_outside_the_tags_gives_no_warning() {
     // These are stored as names or in the index, not as tags, so SCID's
     // overrun doesn't apply. A later rating tag is an ordinary tag.
