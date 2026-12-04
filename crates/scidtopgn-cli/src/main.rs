@@ -437,12 +437,18 @@ impl Staging {
     /// removes the files at `database` with the extensions in `stale`. The
     /// index goes last, as `Database::flush` writes it last.
     ///
+    /// Each new file gets the permissions of the file it replaces, or of the
+    /// file that one links to, so a private or read-only database stays so.
+    /// A file that replaces none keeps its default permissions.
+    ///
     /// The files already at `database` are moved into the directory first,
-    /// and removed with it. If a file can't be moved, they are put back and
-    /// the new files placed so far are removed, so that `database` is as it
-    /// was. If that fails too, the directory is kept, so that no file of the
-    /// old database is lost. A directory at one of the paths is an error,
-    /// and nothing is moved, because removing it would remove what it holds.
+    /// and removed with it. If a file can't be moved or its permissions set,
+    /// the new files placed so far are moved back into the directory and the
+    /// old ones put back, so that `database` is as it was. If that fails too, the directory is
+    /// kept, so that no file of the old database is lost. A directory at one
+    /// of the paths is an error, and nothing is moved, because removing it
+    /// would remove what it holds. So is a file whose permissions can't be
+    /// read.
     fn finish(self, database: &Path, stale: &[&'static str]) -> Result<()> {
         let replaced: Vec<&str> = ["sg4", "sn4", "si4"].iter().chain(stale).copied().collect();
         for ext in &replaced {
@@ -454,6 +460,23 @@ impl Staging {
                     path.display()
                 );
             }
+        }
+        let mut permissions = Vec::new();
+        for ext in ["sg4", "sn4", "si4"] {
+            let path = database.with_extension(ext);
+            // A broken link replaces no file.
+            let old_permissions = match path.metadata() {
+                Ok(metadata) => Some(metadata.permissions()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    return Err(anyhow::Error::new(err).context(format!(
+                        "Failed to write database '{}': can't read the permissions of '{}'",
+                        database.display(),
+                        path.display()
+                    )))
+                }
+            };
+            permissions.push((ext, old_permissions));
         }
 
         let old = |ext: &str| self.dir.path().join("old").with_extension(ext);
@@ -471,11 +494,15 @@ impl Staging {
             }
         }
         if result.is_ok() {
-            for ext in ["sg4", "sn4", "si4"] {
-                result = std::fs::rename(
-                    self.database().with_extension(ext),
-                    database.with_extension(ext),
-                );
+            for (ext, old_permissions) in permissions {
+                let new = self.database().with_extension(ext);
+                if let Some(old_permissions) = old_permissions {
+                    result = std::fs::set_permissions(&new, old_permissions);
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                result = std::fs::rename(new, database.with_extension(ext));
                 if result.is_err() {
                     break;
                 }
@@ -486,11 +513,16 @@ impl Staging {
             return Ok(());
         };
 
+        // The new files go back into the directory, to be removed with it,
+        // rather than being renamed over: Windows doesn't rename a file over
+        // one that is read-only, as a new file is if it replaced one.
         let mut restored = true;
         for ext in placed {
-            if !moved_aside.contains(&ext) {
-                restored &= std::fs::remove_file(database.with_extension(ext)).is_ok();
-            }
+            restored &= std::fs::rename(
+                database.with_extension(ext),
+                self.database().with_extension(ext),
+            )
+            .is_ok();
         }
         for ext in moved_aside {
             restored &= std::fs::rename(old(ext), database.with_extension(ext)).is_ok();
@@ -642,8 +674,9 @@ mod tests {
             .collect()
     }
 
-    /// A staged database whose index is missing, so that moving it into
-    /// place fails after the other files are moved.
+    /// A staged database whose index is missing, so that setting its
+    /// permissions, if it replaces an index, or else moving it into place
+    /// fails after the other files are moved.
     fn incomplete_staging(target: &Path) -> Staging {
         let staging = Staging::new(target).unwrap();
         write_database(&staging.database(), "new");
@@ -693,6 +726,41 @@ mod tests {
         assert_eq!(file_names(temp.path()), ["db.sg4", "db.si4", "db.sn4"]);
     }
 
+    /// The new files placed before the failure are read-only too, and
+    /// Windows doesn't rename a file over a read-only one.
+    #[test]
+    fn staging_puts_back_a_read_only_database_if_a_file_cant_be_moved() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("db");
+        write_database(&target, "old");
+        std::fs::write(target.with_extension("stc"), "old stc").unwrap();
+        for ext in DATABASE_EXTENSIONS {
+            let path = target.with_extension(ext);
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+
+        assert!(incomplete_staging(&target)
+            .finish(&target, &["stc"])
+            .is_err());
+
+        let old = ["old si4", "old sn4", "old sg4"].map(|s| Some(s.to_owned()));
+        assert_eq!(read_database(&target), old);
+        for ext in DATABASE_EXTENSIONS {
+            let permissions = std::fs::metadata(target.with_extension(ext))
+                .unwrap()
+                .permissions();
+            assert!(permissions.readonly(), "{ext}");
+        }
+        let stc = std::fs::read_to_string(target.with_extension("stc")).unwrap();
+        assert_eq!(stc, "old stc");
+        assert_eq!(
+            file_names(temp.path()),
+            ["db.sg4", "db.si4", "db.sn4", "db.stc"]
+        );
+    }
+
     #[test]
     fn staging_refuses_to_replace_a_directory() {
         let temp = tempfile::tempdir().unwrap();
@@ -719,6 +787,75 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         // No staging directory is left.
+        assert_eq!(file_names(temp.path()), ["db.sg4", "db.si4", "db.sn4"]);
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_gives_each_new_file_the_permissions_of_the_one_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("db");
+        // A file, a link to a file, and a broken link, which replaces none.
+        let si4 = target.with_extension("si4");
+        std::fs::write(&si4, "old si4").unwrap();
+        std::fs::set_permissions(&si4, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let linked = temp.path().join("linked.sn4");
+        std::fs::write(&linked, "linked sn4").unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&linked, target.with_extension("sn4")).unwrap();
+        std::os::unix::fs::symlink("missing.sg4", target.with_extension("sg4")).unwrap();
+
+        let staging = Staging::new(&target).unwrap();
+        write_database(&staging.database(), "new");
+        for ext in DATABASE_EXTENSIONS {
+            let permissions = std::fs::Permissions::from_mode(0o666);
+            std::fs::set_permissions(staging.database().with_extension(ext), permissions).unwrap();
+        }
+        staging.finish(&target, &[]).unwrap();
+
+        let new = ["new si4", "new sn4", "new sg4"].map(|s| Some(s.to_owned()));
+        assert_eq!(read_database(&target), new);
+        assert_eq!(mode(&si4), 0o600);
+        assert_eq!(mode(&target.with_extension("sn4")), 0o640);
+        assert_eq!(mode(&target.with_extension("sg4")), 0o666);
+        // Links are replaced, not followed.
+        assert_eq!(std::fs::read_to_string(&linked).unwrap(), "linked sn4");
+        assert_eq!(
+            file_names(temp.path()),
+            ["db.sg4", "db.si4", "db.sn4", "linked.sn4"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_file_whose_permissions_cant_be_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("db");
+        write_database(&target, "old");
+        let si4 = target.with_extension("si4");
+        std::fs::remove_file(&si4).unwrap();
+        // A link to itself can't be followed.
+        std::os::unix::fs::symlink("db.si4", &si4).unwrap();
+
+        let staging = Staging::new(&target).unwrap();
+        write_database(&staging.database(), "new");
+        let err = staging.finish(&target, &[]).unwrap_err();
+        assert!(
+            err.to_string().contains("can't read the permissions"),
+            "{err}"
+        );
+
+        assert!(si4.symlink_metadata().unwrap().is_symlink());
+        let old = [None, Some("old sn4"), Some("old sg4")].map(|s| s.map(str::to_owned));
+        assert_eq!(read_database(&target), old);
         assert_eq!(file_names(temp.path()), ["db.sg4", "db.si4", "db.sn4"]);
     }
 }
