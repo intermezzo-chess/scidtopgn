@@ -1,0 +1,31 @@
+{
+    "lang": "en",
+    "siteTitle": "scidtopgn",
+    "siteDescription": "A Rust library and command-line tool that converts between SCID vs. PC databases and PGN",
+    "author": false,
+    "siteLogoUrl": "/assets/scidtopgn.png",
+    "siteLogoMaxHeight": 40,
+    "faviconUrl": "/favicon.png",
+    "ogImageUrl": "https://raw.githubusercontent.com/intermezzo-chess/scidtopgn/main/assets/scidtopgn.png",
+    "customLinks": [
+        {
+            "url": "https://github.com/intermezzo-chess/scidtopgn",
+            "text": "GitHub"
+        },
+        {
+            "url": "https://github.com/intermezzo-chess/scidtopgn/releases",
+            "text": "Releases"
+        },
+        {
+            "url": "https://crates.io/crates/scidtopgn",
+            "text": "crates.io"
+        }
+    ],
+    "displayTagsListLink": false,
+    "htmlBasePathPrefix": "/scidtopgn",
+    "productionUrl": "/scidtopgn/",
+    "developmentUrl": "/scidtopgn/",
+    "hljsLanguages": ["rust", "bash", "shell", "cpp", "json", "yaml", "ini", "plaintext"],
+    "editThisPageRootUrl": "https://github.com/intermezzo-chess/scidtopgn/edit/main/site",
+    "imgBgColorDarkMode": "#e5e7eb"
+}

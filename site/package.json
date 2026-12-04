@@ -1,0 +1,25 @@
+{
+  "name": "scidtopgn-site",
+  "version": "0.15.1",
+  "private": true,
+  "description": "The scidtopgn documentation site, built with Eleventy LibDoc. See README.md.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "eleventy --serve",
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs"
+  },
+  "dependencies": {
+    "@11ty/eleventy": "^3.0.0",
+    "@11ty/eleventy-img": "^7.0.0",
+    "@11ty/eleventy-navigation": "^0.3.5",
+    "@11ty/eleventy-plugin-rss": "^2.0.4",
+    "sharp": "^0.35.3"
+  },
+  "allowScripts": {
+    "fsevents@2.3.3": true
+  }
+}

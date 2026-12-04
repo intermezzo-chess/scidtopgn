@@ -1,0 +1,20 @@
+---
+layout: libdoc_page.liquid
+---
+{%- comment -%}
+scidtopgn: LibDoc's page with a note on what the site documents. Not part
+of LibDoc. The logo is dark, so it gets the light background LibDoc gives
+images in dark mode. LibDoc shows every child of <main> as a block, so the
+style sheet is inside the note's <div>, where it stays hidden.
+{%- endcomment -%}
+<div class="scidtopgn-version">
+    <style>
+        #nav_primary_header img { background-color: var(--libdoc-image-background-color); border-radius: 6px; padding: 4px; }
+        .scidtopgn-version { font-size: var(--ita-fontSizes-3); }
+    </style>
+    <p>
+        This site documents scidtopgn as it is on <code>main</code>{% if scidtopgn.commit != "" %}, at commit <a href="{{ scidtopgn.repository }}/commit/{{ scidtopgn.commit }}"><code>{{ scidtopgn.commit | slice: 0, 7 }}</code></a>{% endif %}, which can differ from the latest release.
+        For a release, see its <a href="{{ scidtopgn.repository }}/releases">release notes</a> and its <a href="https://docs.rs/scidtopgn">API documentation on docs.rs</a>.
+    </p>
+</div>
+{{ content }}

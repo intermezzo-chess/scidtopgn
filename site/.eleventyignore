@@ -1,0 +1,9 @@
+README.md
+sandboxes/
+assets/
+# scidtopgn: no blog, tags, or feed. See README.md.
+core/libdoc_blog.liquid
+core/libdoc_tags.liquid
+core/libdoc_tag.liquid
+core/feed.njk
+scripts/
