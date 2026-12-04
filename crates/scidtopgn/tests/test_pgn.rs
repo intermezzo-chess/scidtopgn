@@ -638,6 +638,21 @@ fn events(pgn: &str) -> Vec<String> {
         .collect()
 }
 
+/// The events of the games the parser yields from `pgn` read `size` bytes
+/// at a time, or "error" for a failed game.
+fn events_chunked(pgn: &str, size: usize) -> Vec<String> {
+    PgnParser::from_reader(Chunked {
+        bytes: pgn.as_bytes().to_vec(),
+        pos: 0,
+        size,
+    })
+    .map(|result| match result {
+        Ok(game) => game.event,
+        Err(_) => "error".to_string(),
+    })
+    .collect()
+}
+
 #[test]
 fn test_broken_last_tag_keeps_the_next_game() {
     let good = "[Event \"Good\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n";
@@ -685,6 +700,177 @@ fn test_recovery_skips_line_comments() {
         assert_eq!(events(&pgn), ["error", "Good"], "{comment}");
         assert_eq!(events(&pgn.replace('\n', "\r\n")), ["error", "Good"]);
     }
+}
+
+#[test]
+fn test_recovery_after_non_tag_line_keeps_next_game() {
+    // A line starting with `[` that isn't a tag ends the failed header:
+    // the next well-formed tag starts a new game (#157).
+    let pgn = "[Note: see below]\n[Event \"Actual\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Actual"]);
+    // A malformed line followed by a blank line, which works already.
+    let pgn = "[Note: see below]\n\n[Event \"Actual\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Actual"]);
+}
+
+#[test]
+fn test_recovery_after_malformed_tag_skips_remaining_tags() {
+    // A malformed tag doesn't end the failed header: its remaining tags
+    // are the failed game's own, and are skipped with it (#157).
+    // A missing opening quote.
+    let pgn = "[Event \"Bad\"]\n[Site unquoted]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A missing value.
+    let pgn = "[Event \"Bad\"]\n[Site]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A missing value as the first tag, with remaining tags.
+    let pgn = "[Site]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A variant tag before the malformed tag is lost with the header: the
+    // remainder isn't accepted as standard chess.
+    let pgn = "[Variant \"Chess960\"]\n[Site unquoted]\n[White \"W\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+}
+
+#[test]
+fn test_recovery_after_malformed_multiword_tag_skips_remaining_tags() {
+    // A malformed tag in an established header doesn't end it: word count
+    // or quote placement alone must not reopen its remaining tags as a new
+    // game (#157).
+    let good = "[Event \"Next\"]\n\n1. e4 *\n";
+    for broken in [
+        // Missing quotes around a multiword value.
+        "[Event \"Bad\"]\n[Site New York]\n[White \"W\"]\n\n1. e4 *\n",
+        // Missing whitespace before a quoted value.
+        "[Event \"Bad\"]\n[Site\"Paris\"]\n[White \"W\"]\n\n1. e4 *\n",
+        // A variant tag before the malformed tag is lost with the header:
+        // the remainder isn't accepted as standard chess.
+        "[Variant \"Chess960\"]\n[Site New York]\n[White \"W\"]\n\n1. e4 *\n",
+    ] {
+        assert_eq!(events(broken), ["error"], "{broken}");
+        // The next game after the failed one is still imported.
+        assert_eq!(
+            events(&[broken, good].join("\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // CRLF line endings.
+        assert_eq!(events(&broken.replace('\n', "\r\n")), ["error"], "{broken}");
+        assert_eq!(
+            events(&[broken, good].join("\n").replace('\n', "\r\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // Reads as small as one byte.
+        assert_eq!(events_chunked(broken, 1), ["error"], "{broken}");
+        assert_eq!(
+            events_chunked(&[broken, good].join("\n"), 1),
+            ["error", "Next"],
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn test_recovery_after_malformed_first_tag_skips_remaining_tags() {
+    // A malformed first tag doesn't end the failed header either: word
+    // count or quote placement alone must not reopen its remaining tags
+    // as a new game (#157).
+    let good = "[Event \"Next\"]\n\n1. e4 *\n";
+    for broken in [
+        // Missing quotes around a multiword value, as the first tag.
+        "[Event World Championship]\n[Site \"S\"]\n\n1. e4 *\n",
+        // Missing whitespace before a quoted value, as the first tag.
+        "[Event\"Bad\"]\n[Site \"S\"]\n\n1. e4 *\n",
+        // A multiword value on another Seven Tag Roster tag, as the
+        // first tag.
+        "[Site New York]\n[White \"W\"]\n\n1. d4 d5 *\n",
+        // The same malformed first tags after a bracketed note: the
+        // recovery lookahead classifies them the same way.
+        "[Note: see below]\n[Event World Championship]\n[Site \"S\"]\n\n1. e4 *\n",
+        "[Note: see below]\n[Event\"Bad\"]\n[Site \"S\"]\n\n1. e4 *\n",
+    ] {
+        assert_eq!(events(broken), ["error"], "{broken}");
+        // The next game after the failed one is still imported.
+        assert_eq!(
+            events(&[broken, good].join("\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // CRLF line endings.
+        assert_eq!(events(&broken.replace('\n', "\r\n")), ["error"], "{broken}");
+        assert_eq!(
+            events(&[broken, good].join("\n").replace('\n', "\r\n")),
+            ["error", "Next"],
+            "{broken}"
+        );
+        // Reads as small as one byte.
+        assert_eq!(events_chunked(broken, 1), ["error"], "{broken}");
+        assert_eq!(
+            events_chunked(&[broken, good].join("\n"), 1),
+            ["error", "Next"],
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn test_recovery_after_broken_header_keeps_nothing() {
+    // A broken tag after the header ended starts a broken header: its
+    // remaining tags and moves are the failed game's (#157).
+    let pgn = "[Note: see below]\n[Event \"Bad tag]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // The next game after the broken header is still imported.
+    let pgn =
+        "[Note: see below]\n[Event \"Bad tag]\n[Site \"S\"]\n\n1. d4 d5 *\n[Event \"Next\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Next"]);
+}
+
+#[test]
+fn test_recovery_after_broken_tag_with_unicode_or_custom_name() {
+    // A broken tag is recognized by how far the tag parser gets over
+    // its line, so a name the parser reads — any characters but
+    // whitespace or `]`, as tag names are read — counts, not only an
+    // ASCII one (#157).
+    // A Unicode name inside a header: the whole failed game is
+    // skipped, not revived as a standard-chess fragment.
+    let pgn = "[Variant \"Chess960\"]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A punctuated name inside a header.
+    let pgn = "[Event \"Bad\"]\n[Engine-Name \"broken]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A Unicode name missing its quotes, inside a header.
+    let pgn = "[Event \"Bad\"]\n[Évaluation unquoted]\n[Site \"S\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A broken Unicode-named tag after a non-tag line, in the recovery
+    // lookahead: it starts a broken header, as an ASCII-named one does.
+    let pgn = "[Note: see below]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // A broken punctuated-name tag after a non-tag line.
+    let pgn = "[Note: see below]\n[Engine-Name \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n";
+    assert_eq!(events(pgn), ["error"]);
+    // The next game after the broken header is still imported.
+    let pgn =
+        "[Note: see below]\n[Évaluation \"broken]\n[Site \"S\"]\n\n1. d4 d5 *\n[Event \"Next\"]\n\n1. e4 *\n";
+    assert_eq!(events(pgn), ["error", "Next"]);
+}
+
+#[test]
+fn test_game_without_result_ends_at_whitespace_indented_tags() {
+    // A tag line indented with whitespace other than spaces and tabs ends
+    // a game without a result, as text before a game allows any whitespace
+    // before `[` (#157).
+    for indent in ["\u{b}", "\u{c}", " \u{b} "] {
+        let pgn = format!("[Event \"E\"]\n\n1.e4\n{indent}[Event \"B\"]\n\n1.d4 *\n");
+        assert_eq!(events(&pgn), ["E", "B"], "{indent:?}");
+    }
+    // The first game reports its missing result.
+    let games = parse_pgn("[Event \"E\"]\n\n1.e4\n\u{b}[Event \"B\"]\n\n1.d4 *\n").unwrap();
+    assert_eq!(games.len(), 2);
+    assert_eq!(
+        warning_kinds(&games[0]),
+        [PgnWarningKind::MissingResult { tag: None }]
+    );
 }
 
 #[test]
@@ -1928,6 +2114,120 @@ fn test_tag_lengths_count_the_utf8_stored() {
         name: "Annotator".to_string(),
         length: 400,
     }));
+}
+
+/// A game whose tags are `Event` on line 1, then `tags`, one a line from
+/// line 2, and whose only move is `e4`.
+fn game_with_tag_lines(tags: &[String]) -> Game {
+    let pgn = format!("[Event \"x\"]\n{}\n\n1. e4 *\n", tags.join("\n"));
+    parse_single_game(&pgn).unwrap()
+}
+
+/// `count` tags named `T00`, `T01`, and so on, with the value `v`.
+fn numbered_tags(count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("[T{i:02} \"v\"]")).collect()
+}
+
+#[test]
+fn test_a_game_keeps_tags_of_40_names() {
+    let game = game_with_tag_lines(&numbered_tags(40));
+    assert_eq!(game.tags.len(), 40);
+    assert!(game.warnings.is_empty());
+}
+
+#[test]
+fn test_a_tag_with_a_41st_name_is_dropped_with_a_warning() {
+    // #155: SCID crashes at the 41st name, and scidtopgn dropped it silently.
+    let mut tags = numbered_tags(41);
+    tags.push("[T40 \"again\"]".to_string());
+    tags.push("[Last \"v\"]".to_string());
+    let game = game_with_tag_lines(&tags);
+    let expected: Vec<String> = (0..40).map(|i| format!("T{i:02}")).collect();
+    assert_eq!(tag_names(&game), expected);
+    let dropped = |name: &str| PgnWarningKind::TooManyTags {
+        name: name.to_string(),
+    };
+    let warnings: Vec<(u32, PgnWarningKind)> = game
+        .warnings
+        .iter()
+        .map(|w| (w.line, w.kind.clone()))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (42, dropped("T40")),
+            (43, dropped("T40")),
+            (44, dropped("Last"))
+        ]
+    );
+    assert_eq!(
+        game.warnings[0].to_string(),
+        "PGN game 1, line 42: dropped tag \"T40\" because a game keeps at most 40 tags besides those SCID stores in its index"
+    );
+    assert_eq!(game.to_pgn().matches("\n[T").count(), 40);
+}
+
+#[test]
+fn test_a_repeated_tag_replaces_its_value_at_the_limit() {
+    let mut tags = numbered_tags(40);
+    tags.push("[T00 \"first\"]".to_string());
+    tags.push("[T39 \"last\"]".to_string());
+    let game = game_with_tag_lines(&tags);
+    assert_eq!(game.tags.len(), 40);
+    assert_eq!(game.find_tag("T00").map(String::as_str), Some("first"));
+    assert_eq!(game.find_tag("T39").map(String::as_str), Some("last"));
+    assert!(game.warnings.is_empty());
+}
+
+#[test]
+fn test_tags_kept_elsewhere_or_dropped_dont_count_toward_the_limit() {
+    // Tags with fields of their own, FEN, the first rating tag with a
+    // rating, and tags dropped for their length aren't in `Game::tags`.
+    let fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
+    let mut tags = numbered_tags(40);
+    tags.extend(
+        [
+            "[Site \"s\"]",
+            "[Date \"2024.01.02\"]",
+            "[Round \"1\"]",
+            "[White \"w\"]",
+            "[Black \"b\"]",
+            "[Result \"*\"]",
+            "[ECO \"A00\"]",
+            "[EventDate \"2024.01.01\"]",
+            "[WhiteElo \"2000\"]",
+            "[BlackUSCF \"2100\"]",
+        ]
+        .map(String::from),
+    );
+    tags.push(format!("[FEN \"{fen}\"]"));
+    tags.push(format!("[Long \"{}\"]", "a".repeat(256)));
+    tags.push("[SetUp \"1\"]".to_string());
+    let pgn = format!("[Event \"x\"]\n{}\n\n1. Kd2 *\n", tags.join("\n"));
+    let game = parse_single_game(&pgn).unwrap();
+    assert_eq!(game.tags.len(), 40);
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::LongTagValue {
+                name: "Long".to_string(),
+                length: 256,
+            },
+            PgnWarningKind::TooManyTags {
+                name: "SetUp".to_string(),
+            },
+        ]
+    );
+    // Dropping SetUp leaves the start position, which FEN sets on its own.
+    assert_eq!(
+        game.start_position
+            .as_ref()
+            .map(|p| Fen::from_position(p, EnPassantMode::Legal).to_string()),
+        Some(fen.to_string())
+    );
+    assert_eq!(game.white_elo, Some(2000));
+    assert_eq!(game.black_elo, Some(2100));
+    assert_eq!(game.black_rating_type, RatingType::Uscf);
 }
 
 /// Each player's rating and its kind.

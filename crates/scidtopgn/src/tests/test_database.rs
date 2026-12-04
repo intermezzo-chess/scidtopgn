@@ -504,6 +504,148 @@ fn test_comments_with_braces_from_a_record_export_with_parentheses() {
     assert_eq!(reimported.to_pgn(), exported);
 }
 
+/// Each of `game`'s tags, as its name and value.
+fn tag_list(game: &Game) -> Vec<(String, String)> {
+    game.tags
+        .iter()
+        .map(|tag| (tag.name.clone(), tag.value.clone()))
+        .collect()
+}
+
+/// `AB` with `c` at its start, in its middle, and at its end.
+fn around(c: char) -> [String; 3] {
+    [format!("{c}AB"), format!("A{c}B"), format!("AB{c}")]
+}
+
+/// The only game in `pgn`, which must read without warnings.
+fn only_game(pgn: &str) -> Game {
+    let games: Vec<_> = crate::PgnParser::new(pgn).collect();
+    assert_eq!(games.len(), 1, "{pgn:?}");
+    let game = games.into_iter().next().unwrap().unwrap();
+    assert!(game.warnings.is_empty(), "{:?}", game.warnings);
+    game
+}
+
+#[test]
+fn test_tag_values_with_control_characters_import_again() {
+    // Issue #153: a value with a line feed ran over two lines, which lost
+    // the tags before the next tag line, or the whole game if it was the
+    // last tag. Each line feed is exported as a space, and other control
+    // characters as they are (#142).
+    let controls = ('\0'..='\u{1f}')
+        .chain(['\u{7f}'])
+        .chain('\u{80}'..='\u{9f}');
+    for c in controls {
+        for value in around(c) {
+            let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 e5 1-0\n").unwrap();
+            game.white = value.clone();
+            game.black = value.clone();
+            game.event = value.clone();
+            game.site = value.clone();
+            game.round = value.clone();
+            // An ordinary tag, and the game's last tag.
+            game.add_tag("Annotator", &value);
+            game.add_tag("Remark", &value);
+
+            // The database keeps the value.
+            let stored = scid_round_trip(&game);
+            for name in [&stored.white, &stored.black, &stored.event] {
+                assert_eq!(name, &value);
+            }
+            assert_eq!((&stored.site, &stored.round), (&value, &value));
+            assert_eq!(tag_list(&stored), tag_list(&game));
+
+            let exported = stored.to_pgn();
+            let written = value.replace('\n', " ");
+            assert!(
+                exported.contains(&format!("[Event \"{written}\"]\n")),
+                "{exported:?}"
+            );
+            assert_eq!(stored.white, value, "export doesn't change the game");
+
+            let reimported = only_game(&exported);
+            // Import tidies player names, as SCID does.
+            let player = written
+                .trim_start_matches(' ')
+                .trim_end_matches([' ', '\t']);
+            assert_eq!(
+                (reimported.white.as_str(), reimported.black.as_str()),
+                (player, player)
+            );
+            assert_eq!(reimported.event, written);
+            assert_eq!(reimported.site, written);
+            assert_eq!(reimported.round, written);
+            assert_eq!(
+                tag_list(&reimported),
+                [
+                    ("Annotator".to_string(), written.clone()),
+                    ("Remark".to_string(), written.clone()),
+                ]
+            );
+            assert_eq!(moves_and_nags(&reimported), moves_and_nags(&game));
+            assert_eq!(reimported.result, GameResult::White);
+        }
+    }
+}
+
+#[test]
+fn test_tag_names_that_would_end_early_export_with_underscores() {
+    // Issue #153: a tag name ends at whitespace or `]`, so a name with one
+    // lost the whole game when its export was read back.
+    let replaced = [
+        ' ', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{a0}', '\u{2028}', '\u{3000}', ']',
+    ];
+    let kept = [
+        '"', '[', '\\', '{', '}', ';', '%', '\0', '\u{1}', '\u{7f}', 'é',
+    ];
+    for c in replaced.into_iter().chain(kept) {
+        let written = if replaced.contains(&c) { '_' } else { c };
+        for (name, expected) in around(c).into_iter().zip(around(written)) {
+            let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 e5 1-0\n").unwrap();
+            // A tag between others, and the game's last tag.
+            game.add_tag(&name.to_lowercase(), "middle");
+            game.add_tag(&name, "last");
+
+            let stored = scid_round_trip(&game);
+            assert_eq!(tag_list(&stored), tag_list(&game));
+
+            let exported = stored.to_pgn();
+            assert!(
+                exported.contains(&format!("[{expected} \"last\"]\n")),
+                "{exported:?}"
+            );
+            assert_eq!(
+                tag_list(&stored),
+                tag_list(&game),
+                "export doesn't change the game"
+            );
+
+            let reimported = only_game(&exported);
+            assert_eq!(
+                tag_list(&reimported),
+                [
+                    (expected.to_lowercase(), "middle".to_string()),
+                    (expected, "last".to_string()),
+                ]
+            );
+            assert_eq!(moves_and_nags(&reimported), moves_and_nags(&game));
+            assert_eq!(reimported.result, GameResult::White);
+        }
+    }
+}
+
+#[test]
+fn test_an_empty_tag_name_exports_as_an_underscore() {
+    let mut game = crate::parse_single_game("[Result \"1-0\"]\n\n1. e4 1-0\n").unwrap();
+    game.add_tag("", "v");
+    let exported = game.to_pgn();
+    assert!(exported.contains("[_ \"v\"]\n"), "{exported:?}");
+    assert_eq!(tag_list(&game), [(String::new(), "v".to_string())]);
+    let reimported = only_game(&exported);
+    assert_eq!(tag_list(&reimported), [("_".to_string(), "v".to_string())]);
+    assert_eq!(reimported.result, GameResult::White);
+}
+
 #[test]
 fn test_comments_keep_their_whitespace_in_the_database() {
     let mut game = crate::parse_single_game("[Event \"x\"]\n\n1. e4 e5 *\n").unwrap();
@@ -1642,6 +1784,171 @@ fn test_update_game_with_a_tag_value_too_long_changes_nothing() {
     assert_eq!(database_bytes(&path), before);
 }
 
+/// A game with `tags`, in order, besides those with fields of their own.
+fn game_with_tags(tags: &[(&str, &str)]) -> Game {
+    let mut game = crate::parse_single_game("[Event \"x\"]\n\n1. e4 *\n").unwrap();
+    for (name, value) in tags {
+        game.add_tag(name, value);
+    }
+    game
+}
+
+#[test]
+fn test_add_game_rejects_an_empty_tag_name() {
+    // #169: the name's length byte of 0 ended the tags, so the game was
+    // stored but couldn't be read back.
+    for (tags, value) in [
+        (&[("", "v")][..], "v"),
+        (&[("", "v"), ("After", "w")][..], "v"),
+        (&[("Before", "u"), ("", "v")][..], "v"),
+        (&[("Before", "u"), ("", "v"), ("After", "w")][..], "v"),
+        (&[("", "")][..], ""),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("empty_tag_name");
+        Database::create(&path).unwrap().close().unwrap();
+        let before = database_bytes(&path);
+
+        let mut db = Database::open(&path).unwrap();
+        match db.add_game(&game_with_tags(tags)) {
+            Err(Error::EmptyTagName { value: rejected }) => assert_eq!(rejected, value),
+            other => panic!("expected an empty tag name error for {tags:?}, got {other:?}"),
+        }
+        assert_eq!(db.num_games(), 0);
+        assert!(all_names(&db).iter().all(Vec::is_empty));
+        db.close().unwrap();
+
+        assert_eq!(database_bytes(&path), before, "{tags:?}");
+    }
+}
+
+#[test]
+fn test_the_first_tag_that_cannot_be_stored_gives_the_error() {
+    let long = "a".repeat(256);
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut db = Database::create(temp.path().join("first_bad_tag")).unwrap();
+    assert!(matches!(
+        db.add_game(&game_with_tags(&[("Note", &long), ("", "v")])),
+        Err(Error::TagTooLong { length: 256, .. })
+    ));
+    assert!(matches!(
+        db.add_game(&game_with_tags(&[("", "v"), ("Note", &long)])),
+        Err(Error::EmptyTagName { .. })
+    ));
+    assert_eq!(db.num_games(), 0);
+}
+
+#[test]
+fn test_update_game_with_an_empty_tag_name_changes_nothing() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    let entry = entry_bytes(&db, 0);
+    let names = all_names(&db);
+    let mut game = game_with_tags(&[("Before", "u"), ("", "v"), ("After", "w")]);
+    game.white = "A new player".to_string();
+    match db.update_game(0, &game) {
+        Err(Error::EmptyTagName { value }) => assert_eq!(value, "v"),
+        other => panic!("expected an empty tag name error, got {other:?}"),
+    }
+    assert_eq!(entry_bytes(&db, 0), entry);
+    assert_eq!(all_names(&db), names);
+    db.close().unwrap();
+
+    assert_eq!(database_bytes(&path), before);
+}
+
+/// A game with tags named `T00`, `T01`, and so on, up to `count` of them.
+fn game_with_numbered_tags(count: usize) -> Game {
+    let names: Vec<String> = (0..count).map(|i| format!("T{i:02}")).collect();
+    let tags: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "v")).collect();
+    game_with_tags(&tags)
+}
+
+#[test]
+fn test_add_game_stores_tags_of_up_to_40_names() {
+    // #155: SCID crashes reading a record with tags of 41 names.
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("many_tags");
+    Database::create(&path).unwrap().close().unwrap();
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    match db.add_game(&game_with_numbered_tags(crate::MAX_TAGS + 1)) {
+        Err(Error::TooManyTags { count: 41, max: 40 }) => {}
+        other => panic!("expected a too many tags error, got {other:?}"),
+    }
+    assert_eq!(db.num_games(), 0);
+    assert!(all_names(&db).iter().all(Vec::is_empty));
+    db.close().unwrap();
+    assert_eq!(database_bytes(&path), before);
+
+    let game = game_with_numbered_tags(crate::MAX_TAGS);
+    let stored = scid_round_trip(&game);
+    assert_eq!(tag_list(&stored), tag_list(&game));
+}
+
+#[test]
+fn test_tag_names_are_counted_as_stored() {
+    // A name that appears twice in `Game::tags` is stored twice, and read
+    // back as one tag, with the later value. Two names that differ only
+    // after their first 240 bytes are stored as the same name.
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS);
+    game.tags.push(crate::Tag {
+        name: "T00".to_string(),
+        value: "again".to_string(),
+    });
+    let stored = scid_round_trip(&game);
+    assert_eq!(stored.tags.len(), crate::MAX_TAGS);
+    assert_eq!(stored.find_tag("T00").map(String::as_str), Some("again"));
+
+    let long = |end: &str| "n".repeat(240) + end;
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS - 1);
+    game.add_tag(&long("a"), "1");
+    game.add_tag(&long("b"), "2");
+    assert_eq!(game.tags.len(), crate::MAX_TAGS + 1);
+    let stored = scid_round_trip(&game);
+    assert_eq!(stored.tags.len(), crate::MAX_TAGS);
+    assert_eq!(stored.find_tag(&long("")).map(String::as_str), Some("2"));
+
+    game.add_tag("Another", "v");
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut db = Database::create(temp.path().join("cut_names")).unwrap();
+    assert!(matches!(
+        db.add_game(&game),
+        Err(Error::TooManyTags { count: 41, max: 40 })
+    ));
+    assert_eq!(db.num_games(), 0);
+}
+
+#[test]
+fn test_update_game_with_tags_of_41_names_changes_nothing() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = five_with_deleted(temp.path(), &[]);
+    let before = database_bytes(&path);
+
+    let mut db = Database::open(&path).unwrap();
+    let entry = entry_bytes(&db, 0);
+    let names = all_names(&db);
+    let mut game = game_with_numbered_tags(crate::MAX_TAGS + 1);
+    game.white = "A new player".to_string();
+    assert!(matches!(
+        db.update_game(0, &game),
+        Err(Error::TooManyTags { count: 41, max: 40 })
+    ));
+    assert_eq!(entry_bytes(&db, 0), entry);
+    assert_eq!(all_names(&db), names);
+    db.close().unwrap();
+    assert_eq!(database_bytes(&path), before);
+
+    let mut db = Database::open(&path).unwrap();
+    let game = game_with_numbered_tags(crate::MAX_TAGS);
+    db.update_game(0, &game).unwrap();
+    assert_eq!(tag_list(&db.get_game(0).unwrap()), tag_list(&game));
+}
+
 #[test]
 fn test_tag_names_longer_than_240_bytes_are_cut() {
     let n = |len| "n".repeat(len);
@@ -2149,4 +2456,154 @@ fn test_flush_keeps_the_files_permissions() {
             .permissions();
         assert_eq!(permissions.mode() & 0o777, mode, "{ext}");
     }
+}
+
+/// Copies `one` into `dir` as `name`, with the players `players`, given IDs
+/// in that order, and the event, site, and round names it uses.
+fn one_with_players(dir: &std::path::Path, name: &str, players: &[&[u8]]) -> std::path::PathBuf {
+    let src = get_test_data_path("one");
+    let dst = dir.join(name);
+    for ext in ["si4", "sg4"] {
+        std::fs::copy(src.with_extension(ext), dst.with_extension(ext)).unwrap();
+    }
+    let mut sn4 = b"Scid.sn\0".to_vec();
+    sn4.extend([0; 4]);
+    sn4.extend(&(players.len() as u32).to_be_bytes()[1..]);
+    sn4.extend([0, 0, 1].repeat(7));
+    for (id, player) in (0u16..).zip(players) {
+        sn4.extend(id.to_be_bytes());
+        sn4.extend([1, player.len() as u8]);
+        if id > 0 {
+            sn4.push(0);
+        }
+        sn4.extend(*player);
+    }
+    for other in [&b"E"[..], b"S", b"1"] {
+        sn4.extend([0, 0, 1, other.len() as u8]);
+        sn4.extend(other);
+    }
+    std::fs::write(dst.with_extension("sn4"), sn4).unwrap();
+    dst
+}
+
+/// Changes game 0's index entry with `change`.
+fn change_entry(path: &std::path::Path, change: impl FnOnce(&mut crate::IndexEntry)) {
+    let si4 = path.with_extension("si4");
+    let mut index = Index::open(&si4).unwrap();
+    change(index.get_entry_mut(0).unwrap());
+    index
+        .flush(&mut std::fs::File::create(&si4).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn test_name_order_problems() {
+    use crate::{NameOrderKind, NameOrderProblem};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let in_order = one_with_players(temp.path(), "in_order", &[b"Aa", b"Ab"]);
+    assert_eq!(
+        Database::open_read_only(&in_order)
+            .unwrap()
+            .name_order_problems(),
+        []
+    );
+    assert_eq!(
+        Database::open_read_only(get_test_data_path("one"))
+            .unwrap()
+            .name_order_problems(),
+        []
+    );
+
+    let path = one_with_players(temp.path(), "order", &[b"Ab", b"Aa"]);
+    let before = std::fs::read(path.with_extension("sn4")).unwrap();
+    let mut db = Database::open(&path).unwrap();
+    let expected = NameOrderProblem {
+        name_type: NameType::Player,
+        kind: NameOrderKind::OutOfOrder,
+        previous: "Ab".to_string(),
+        name: "Aa".to_string(),
+    };
+    assert_eq!(db.name_order_problems(), [expected]);
+    assert!(NameOrderKind::OutOfOrder.scid_refuses());
+    assert!(NameOrderKind::Repeated.scid_refuses());
+    assert!(!NameOrderKind::FirstByte.scid_refuses());
+
+    // The games read as before, and reading changes nothing.
+    assert_eq!(db.get_game(0).unwrap().white, "Ab");
+    db.close().unwrap();
+    assert_eq!(std::fs::read(path.with_extension("sn4")).unwrap(), before);
+
+    // Writing the names puts them in order.
+    let mut db = Database::open(&path).unwrap();
+    db.add_game(&crate::parse_single_game(NEW_GAME).unwrap())
+        .unwrap();
+    db.flush().unwrap();
+    assert_eq!(db.name_order_problems(), []);
+    db.close().unwrap();
+    let db = Database::open_read_only(&path).unwrap();
+    assert_eq!(db.name_order_problems(), []);
+}
+
+#[test]
+fn test_game_problems() {
+    use crate::{GameProblem, NameField};
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let db = Database::open_read_only(get_test_data_path("five")).unwrap();
+    for n in 0..db.num_games() {
+        assert_eq!(db.game_problems(n).unwrap(), [], "game {n}");
+    }
+    assert!(matches!(
+        db.game_problems(5),
+        Err(Error::GameNotFound { number: 6 })
+    ));
+
+    // Name IDs that no name has. `one` has 2 players and 1 of each other
+    // kind.
+    let path = one_with_players(temp.path(), "badname", &[b"A", b"B"]);
+    change_entry(&path, |entry| {
+        entry.set_white(9);
+        entry.set_black(2);
+        entry.set_round(1);
+    });
+    let mut db = Database::open_read_only(&path).unwrap();
+    assert_eq!(
+        db.game_problems(0).unwrap(),
+        [
+            GameProblem::MissingName {
+                field: NameField::White,
+                id: 9
+            },
+            GameProblem::MissingName {
+                field: NameField::Black,
+                id: 2
+            },
+            GameProblem::MissingName {
+                field: NameField::Round,
+                id: 1
+            },
+        ]
+    );
+    let game = db.get_game(0).unwrap();
+    assert_eq!((game.white.as_str(), game.round.as_str()), ("?", "?"));
+
+    // A record that crosses a block.
+    let path = one_with_players(temp.path(), "cross", &[b"A", b"B"]);
+    let record = std::fs::read(path.with_extension("sg4")).unwrap();
+    let offset = crate::gfile::GF_BLOCKSIZE as u32 - 10;
+    let mut sg4 = vec![0; offset as usize];
+    sg4.extend(&record);
+    std::fs::write(path.with_extension("sg4"), sg4).unwrap();
+    change_entry(&path, |entry| entry.set_offset(offset));
+    let mut db = Database::open_read_only(&path).unwrap();
+    assert_eq!(
+        db.game_problems(0).unwrap(),
+        [GameProblem::CrossesBlock {
+            offset,
+            length: record.len() as u32
+        }]
+    );
+    // scidtopgn still reads it.
+    assert_eq!(db.get_game(0).unwrap().white, "A");
 }

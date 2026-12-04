@@ -17,6 +17,7 @@ use crate::mov::{encode_move, GameMove};
 use crate::namebase::{NameBase, NameType, NewIds};
 use crate::nfile::NFile;
 use crate::position::{fen, ScidPosition};
+use crate::problem::{GameProblem, NameField, NameOrderProblem};
 use crate::replace::NewFiles;
 use crate::search::{self, HeaderSearch};
 use crate::twins::{self, TwinOptions};
@@ -462,6 +463,9 @@ impl Database {
     /// Returns [`Error::GameTooLarge`] if the game's record is longer than
     /// 131,071 bytes, the most the index can record,
     /// [`Error::TagTooLong`] if a tag's value is longer than 255 bytes,
+    /// [`Error::EmptyTagName`] if a tag's name is empty,
+    /// [`Error::TooManyTags`] if [`Game::tags`] has more than
+    /// [`MAX_TAGS`](crate::MAX_TAGS) names, which SCID can't read,
     /// [`Error::IndexFull`], [`Error::NameBaseFull`], or
     /// [`Error::GameFileFull`] if the database can't hold another game,
     /// name, or record, [`Error::InvalidMove`] or
@@ -629,7 +633,9 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`Error::GameNotFound`] if there is no such game, and
-    /// otherwise the same errors as [`add_game`](Self::add_game). After an
+    /// otherwise the same errors as [`add_game`](Self::add_game), such as
+    /// [`Error::TagTooLong`], [`Error::EmptyTagName`], and
+    /// [`Error::TooManyTags`]. After an
     /// error, the game's index entry and the name frequencies are unchanged,
     /// though a new name or the new record may stay in the files unused.
     ///
@@ -1018,8 +1024,30 @@ impl Database {
     /// A name longer than [`MAX_TAG_LEN`](crate::game::MAX_TAG_LEN) bytes is
     /// cut to it, as SCID's `AddPgnTag` does, but before a character the cut
     /// would split.
+    ///
+    /// An empty name is rejected: SCID writes it as a length of 0, which
+    /// ends the tags, so the record can't be read back (#169). So are tags
+    /// of more than [`MAX_TAGS`](crate::MAX_TAGS) names, which SCID crashes
+    /// reading (#155). Names are counted as SCID reads them back: cut, and
+    /// once each, since a tag with an earlier name replaces its value.
     fn encode_tags(&self, buf: &mut ByteBuffer, game: &Game) -> Result<()> {
+        let names: std::collections::HashSet<&str> = game
+            .tags
+            .iter()
+            .map(|tag| stored_tag_name(&tag.name))
+            .collect();
+        if names.len() > crate::MAX_TAGS {
+            return Err(Error::TooManyTags {
+                count: names.len(),
+                max: crate::MAX_TAGS,
+            });
+        }
         for tag in &game.tags {
+            if tag.name.is_empty() {
+                return Err(Error::EmptyTagName {
+                    value: tag.value.clone(),
+                });
+            }
             if tag.value.len() > MAX_TAG_VALUE_LEN {
                 return Err(Error::TagTooLong {
                     name: tag.name.clone(),
@@ -1030,11 +1058,9 @@ impl Database {
             if let Some(code) = crate::game::common_tag_code(&tag.name) {
                 buf.put_byte(code);
             } else {
-                let len = tag
-                    .name
-                    .floor_char_boundary(crate::game::MAX_TAG_LEN as usize);
-                buf.put_byte(len as u8);
-                buf.put_fixed_string(&tag.name, len);
+                let name = stored_tag_name(&tag.name);
+                buf.put_byte(name.len() as u8);
+                buf.put_fixed_string(name, name.len());
             }
             buf.put_byte(tag.value.len() as u8);
             buf.put_fixed_string(&tag.value, tag.value.len());
@@ -1266,7 +1292,7 @@ impl Database {
                 }
                 *self.nfile.namebase_mut() = namebase;
             }
-            None => self.nfile.namebase_mut().clear_converted(),
+            None => self.nfile.namebase_mut().mark_written(),
         }
         self.index.mark_written();
         self.modified = false;
@@ -1458,7 +1484,7 @@ impl Database {
         }
         gfile.close()?;
 
-        namebase.clear_converted();
+        namebase.mark_written();
         for entry in index.entries() {
             count_names(&mut namebase, entry, NameBase::increment_reference)?;
         }
@@ -1513,11 +1539,14 @@ impl Database {
     /// [`Error::NameNotFound`] for the first game that refers to a name the
     /// name file doesn't have, [`Error::NameFrequencyOverflow`] if a name
     /// is used more than 16,777,215 times, or [`Error::Io`] if a file can't
-    /// be written or replaced. The counts include logically deleted games
+    /// be written or replaced, or the name or index file is read-only
+    /// or a symbolic link. The counts include logically deleted games
     /// and combine names that read the same. For recovery from an overflow,
     /// see [`flush`](Self::flush).
     ///
-    /// After an error, the database's files are as they were after the
+    /// A read-only or symbolically linked name or index file is refused
+    /// before anything is written, so the database is unchanged then. After
+    /// any other error, the database's files are as they were after the
     /// unwritten changes were written, or before them if those
     /// couldn't be written, unless a file that was moved aside couldn't be
     /// put back; it is then left in the temporary directory. The `Database`
@@ -1545,6 +1574,7 @@ impl Database {
     /// ```
     pub fn compact_names(&mut self) -> Result<()> {
         self.check_writable()?;
+        check_replaceable(&self.path)?;
         self.flush()?;
 
         let mut counted = self.nfile.namebase().clone();
@@ -1564,7 +1594,7 @@ impl Database {
             let mut new = NewFiles::new(&self.path)?;
             write_names(&counted, new.create("sn4")?)?;
             new.replace()?;
-            counted.clear_converted();
+            counted.mark_written();
             *self.nfile.namebase_mut() = counted;
             return Ok(());
         };
@@ -1645,6 +1675,82 @@ impl Database {
     /// as described in [`Database`].
     pub fn converted_names(&self) -> &[(NameType, String)] {
         self.nfile.namebase().converted_names()
+    }
+
+    /// Returns each pair of neighbouring names that the name file stores in
+    /// an order SCID vs. PC doesn't accept, in the order the file stores
+    /// them. SCID refuses to open a database with such names, or can fail to
+    /// find names in it, as [`NameOrderKind`](crate::NameOrderKind)
+    /// describes. scidtopgn reads the names in any order.
+    ///
+    /// The list is empty once the database has written its names, which it
+    /// writes in order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scidtopgn::Database;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let path = dir.path().join("games");
+    /// # Database::create(&path)?.close()?;
+    /// let db = Database::open_read_only(&path)?;
+    /// for problem in db.name_order_problems() {
+    ///     let refused = if problem.kind.scid_refuses() { "SCID refuses it" } else { "SCID opens it" };
+    ///     eprintln!("{problem}: {refused}");
+    /// }
+    /// # Ok::<(), scidtopgn::Error>(())
+    /// ```
+    pub fn name_order_problems(&self) -> &[NameOrderProblem] {
+        self.nfile.namebase().order_problems()
+    }
+
+    /// Returns what in game `game_num`'s index entry makes SCID vs. PC
+    /// refuse the game or the database, though scidtopgn reads the game: a
+    /// name ID that no name has, and a record that crosses a block of the
+    /// game file. It doesn't read the game's record, so
+    /// [`get_game`](Self::get_game) can still fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GameNotFound`] if there is no such game.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scidtopgn::Database;
+    ///
+    /// # let dir = tempfile::tempdir()?;
+    /// # let path = dir.path().join("games");
+    /// # let mut db = Database::create(&path)?;
+    /// # db.add_game(&scidtopgn::parse_single_game("1. e4 e5 *")?)?;
+    /// # db.close()?;
+    /// let db = Database::open_read_only(&path)?;
+    /// assert!(db.game_problems(0)?.is_empty());
+    /// # Ok::<(), scidtopgn::Error>(())
+    /// ```
+    pub fn game_problems(&self, game_num: u32) -> Result<Vec<GameProblem>> {
+        let entry = self.index.get_entry(game_num).ok_or(Error::GameNotFound {
+            number: u64::from(game_num) + 1,
+        })?;
+        let namebase = self.nfile.namebase();
+        let names = [
+            (NameField::White, entry.get_white()),
+            (NameField::Black, entry.get_black()),
+            (NameField::Event, entry.get_event()),
+            (NameField::Site, entry.get_site()),
+            (NameField::Round, entry.get_round()),
+        ];
+        let missing = names
+            .into_iter()
+            .filter(|&(field, id)| namebase.get_name(field.name_type(), id).is_none())
+            .map(|(field, id)| GameProblem::MissingName { field, id });
+        Ok(missing
+            .chain(GameProblem::crossing(
+                entry.get_offset(),
+                entry.get_length(),
+            ))
+            .collect())
     }
 
     /// Returns the index.
@@ -1751,6 +1857,13 @@ impl MoveSummary {
         entry.set_comment_count(count(self.comments));
         entry.set_nag_count(count(self.nags));
     }
+}
+
+/// A tag's name as a game record stores it: cut to
+/// [`MAX_TAG_LEN`](crate::game::MAX_TAG_LEN) bytes, as SCID's `AddPgnTag`
+/// cuts it, but before a character the cut would split.
+fn stored_tag_name(name: &str) -> &str {
+    &name[..name.floor_char_boundary(crate::game::MAX_TAG_LEN as usize)]
 }
 
 /// Returns the kind and ID of each of the five names `entry` refers to.
