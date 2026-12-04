@@ -2098,7 +2098,8 @@ fn test_tags_longer_than_255_bytes_are_dropped() {
         format!("[{} \"v\"]", a(256)),
         // The limit is in bytes: 128 two-byte characters are 256 bytes.
         format!("[Opening \"{}\"]", "é".repeat(128)),
-        // 255 bytes are kept, measured after escapes are read.
+        // 255 bytes are kept, measured after escapes are read, with a
+        // warning that SCID vs. PC 4.26 can misread them (#150).
         format!("[Source \"{}\"]", a(255)),
         format!("[{} \"{}\\\"\"]", a(255), a(254)),
         // A dropped FEN leaves the standard start, and a dropped Variant
@@ -2138,6 +2139,10 @@ fn test_tags_longer_than_255_bytes_are_dropped() {
             long_value("White", 300),
             PgnWarningKind::LongTagName { length: 256 },
             long_value("Opening", 256),
+            PgnWarningKind::TagValueScidMisreads {
+                name: "Source".to_string()
+            },
+            PgnWarningKind::TagValueScidMisreads { name: a(255) },
             long_value("FEN", 256),
             long_value("Variant", 256),
         ]
@@ -2166,6 +2171,113 @@ fn test_tag_lengths_count_the_utf8_stored() {
         name: "Annotator".to_string(),
         length: 400,
     }));
+}
+
+#[test]
+fn test_a_tag_value_of_255_bytes_is_kept_with_a_warning() {
+    // #150: SCID vs. PC 4.26 overruns a buffer when it reads a value of
+    // exactly 255 bytes. 127 two-byte characters are 254 bytes, 85
+    // three-byte ones 255, and 128 two-byte ones 256.
+    let misreads = |name: &str| PgnWarningKind::TagValueScidMisreads {
+        name: name.to_string(),
+    };
+    for name in ["Annotator", "Custom"] {
+        for (value, warnings) in [
+            ("a".repeat(254), vec![]),
+            ("é".repeat(127), vec![]),
+            ("a".repeat(255), vec![misreads(name)]),
+            ("€".repeat(85), vec![misreads(name)]),
+        ] {
+            let game = game_with_tag_lines(&[format!("[{name} \"{value}\"]")]);
+            assert_eq!(game.find_tag(name), Some(&value));
+            assert_eq!(warning_kinds(&game), warnings);
+            assert!(warning_lines(&game).iter().all(|&line| line == 2));
+        }
+        for value in ["a".repeat(256), "é".repeat(128)] {
+            let game = game_with_tag_lines(&[format!("[{name} \"{value}\"]")]);
+            assert!(game.tags.is_empty());
+            assert_eq!(
+                warning_kinds(&game),
+                [PgnWarningKind::LongTagValue {
+                    name: name.to_string(),
+                    length: 256,
+                }]
+            );
+        }
+    }
+
+    let game = game_with_tag_lines(&[format!("[Custom \"{}\"]", "a".repeat(255))]);
+    assert_eq!(
+        game.warnings[0].to_string(),
+        "PGN game 1, line 2: kept tag \"Custom\" with a value of 255 bytes, which SCID vs. PC 4.26 can misread"
+    );
+}
+
+#[test]
+fn test_a_255_byte_value_warns_on_each_line_that_sets_it() {
+    // The warning is for the tag line, even one a later tag replaces.
+    let long = "a".repeat(255);
+    let game = game_with_tag_lines(&[
+        format!("[Note \"{long}\"]"),
+        "[Note \"short\"]".to_string(),
+        "[Other \"short\"]".to_string(),
+        format!("[Other \"{long}\"]"),
+    ]);
+    assert_eq!(game.find_tag("Note").map(String::as_str), Some("short"));
+    assert_eq!(game.find_tag("Other"), Some(&long));
+    let warnings: Vec<(u32, PgnWarningKind)> = game
+        .warnings
+        .iter()
+        .map(|w| (w.line, w.kind.clone()))
+        .collect();
+    let misreads = |name: &str| PgnWarningKind::TagValueScidMisreads {
+        name: name.to_string(),
+    };
+    assert_eq!(warnings, [(2, misreads("Note")), (5, misreads("Other"))]);
+}
+
+#[test]
+fn test_a_255_byte_value_outside_the_tags_gives_no_warning() {
+    // These are stored as names or in the index, not as tags, so SCID's
+    // overrun doesn't apply. A later rating tag is an ordinary tag.
+    let long = "a".repeat(255);
+    let mut tags: Vec<String> = ["Site", "Round", "White", "Black", "Date"]
+        .iter()
+        .map(|name| format!("[{name} \"{long}\"]"))
+        .collect();
+    tags.push("[WhiteElo \"2000\"]".to_string());
+    tags.push(format!("[WhiteElo \"{long}\"]"));
+    let pgn = format!("[Event \"{long}\"]\n{}\n\n1. e4 *\n", tags.join("\n"));
+    let game = parse_single_game(&pgn).unwrap();
+    assert_eq!(game.event, long);
+    assert_eq!(game.white, long);
+    assert_eq!(game.find_tag("WhiteElo"), Some(&long));
+    assert_eq!(
+        warning_kinds(&game),
+        [PgnWarningKind::TagValueScidMisreads {
+            name: "WhiteElo".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn test_a_value_255_bytes_after_conversion_warns() {
+    // `a` and 127 Latin-1 bytes, read as Windows-1252, are 255 bytes of
+    // UTF-8.
+    let mut pgn = b"[Event \"x\"]\n[Annotator \"a".to_vec();
+    pgn.extend([0xe9; 127]);
+    pgn.extend(b"\"]\n\n1. e4 *\n");
+    let game = &games_from_bytes(&pgn)[0];
+    assert_eq!(game.find_tag("Annotator").map(String::len), Some(255));
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::TagValueScidMisreads {
+                name: "Annotator".to_string(),
+            },
+            PgnWarningKind::NotUtf8,
+        ]
+    );
 }
 
 /// A game whose tags are `Event` on line 1, then `tags`, one a line from

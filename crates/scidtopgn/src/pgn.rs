@@ -152,6 +152,15 @@ pub enum PgnWarningKind {
         /// The tag's name.
         name: String,
     },
+    /// A tag stored with a value of exactly 255 bytes, the most the format
+    /// holds. The tag is kept, as in SCID, but SCID vs. PC 4.26 overruns a
+    /// buffer when it reads such a value back, and can lose the tag's name.
+    /// Given for each such tag, even one a later tag with the same name
+    /// replaces.
+    TagValueScidMisreads {
+        /// The tag's name.
+        name: String,
+    },
 }
 
 /// Describes the problem in a phrase, such as `skipped unknown text "zz"`.
@@ -197,6 +206,10 @@ impl fmt::Display for PgnWarningKind {
             Self::TooManyTags { name } => write!(
                 f,
                 "dropped tag {name:?} because a game keeps at most {MAX_TAGS} tags besides those SCID stores in its index"
+            ),
+            Self::TagValueScidMisreads { name } => write!(
+                f,
+                "kept tag {name:?} with a value of {MAX_TAG_VALUE_LEN} bytes, which SCID vs. PC 4.26 can misread"
             ),
             Self::NotUtf8 => write!(f, "read text that isn't UTF-8 as Windows-1252"),
             Self::ResultInVariation { result } => {
@@ -1313,8 +1326,10 @@ fn is_standard_tag_name(name: &str) -> bool {
 
 /// Sets the game's field for a tag, or adds it as an ordinary tag, as SCID's
 /// `ExtractPgnTag` does. Returns a warning for a rating that is too large,
-/// and for an ordinary tag with a new name once the game has tags of
-/// [`MAX_TAGS`] names, which is dropped. SCID crashes at such a tag.
+/// for an ordinary tag with a new name once the game has tags of
+/// [`MAX_TAGS`] names, which is dropped and which SCID crashes at, and for an
+/// ordinary tag stored with a value of [`MAX_TAG_VALUE_LEN`] bytes, which
+/// SCID vs. PC 4.26 can misread.
 fn apply_tag(game: &mut Game, name: &str, value: String) -> Option<PgnWarningKind> {
     match name {
         "Event" => game.event = value,
@@ -1373,6 +1388,13 @@ fn apply_tag(game: &mut Game, name: &str, value: String) -> Option<PgnWarningKin
                 });
             }
             game.add_tag(name, &value);
+            // SCID vs. PC 4.26 overruns a buffer when it reads a value of
+            // exactly this length back (#150).
+            if value.len() == MAX_TAG_VALUE_LEN {
+                return Some(PgnWarningKind::TagValueScidMisreads {
+                    name: name.to_string(),
+                });
+            }
         }
     }
     None
