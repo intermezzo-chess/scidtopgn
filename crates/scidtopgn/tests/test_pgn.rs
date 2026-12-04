@@ -74,6 +74,218 @@ fn test_parse_with_comments() {
 }
 
 #[test]
+fn test_nul_in_a_move_comment_ends_the_comment() {
+    // Issue #161: the comment ends at the NUL, as in SCID, and the text
+    // after it is dropped, with a warning, instead of shifting the
+    // comments after it.
+    let game = parse_movetext("1. e4 {a\0b} e5 {c} *");
+    assert_eq!(node(&game, "e4").comment.as_deref(), Some("a"));
+    assert_eq!(node(&game, "e5").comment.as_deref(), Some("c"));
+    assert_eq!(warning_kinds(&game), [PgnWarningKind::NulInComment]);
+}
+
+#[test]
+fn test_nul_in_a_multiline_comment_reports_the_line_with_the_nul() {
+    // Issue #161: the warning names the line the NUL is on, not the line
+    // the comment ends on, so the damaged input can be found.
+    let pgn = "[Event \"E\"]\n\n1. e4 {a\0b\nmore\n} e5 {c} *\n";
+    let game = parse_single_game(pgn).expect("Failed to parse PGN");
+    assert_eq!(node(&game, "e4").comment.as_deref(), Some("a"));
+    assert_eq!(node(&game, "e5").comment.as_deref(), Some("c"));
+    assert_eq!(warning_kinds(&game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(&game), [3]);
+}
+
+#[test]
+fn test_nul_in_a_variation_comment_ends_the_comment() {
+    let game = parse_movetext("1. e4 e5 (1... c5 {a\0b}) 2. Nf3 {c} *");
+    assert_eq!(node(&game, "c5").comment.as_deref(), Some("a"));
+    assert_eq!(node(&game, "Nf3").comment.as_deref(), Some("c"));
+    assert_eq!(warning_kinds(&game), [PgnWarningKind::NulInComment]);
+}
+
+#[test]
+fn test_nul_in_a_comment_before_the_first_move_ends_the_comment() {
+    let game = parse_movetext("{a\0b} 1. e4 e5 {c} *");
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("a"));
+    assert_eq!(node(&game, "e5").comment.as_deref(), Some("c"));
+    assert_eq!(warning_kinds(&game), [PgnWarningKind::NulInComment]);
+}
+
+#[test]
+fn test_nul_in_text_before_a_game_ends_the_comment() {
+    // Text before the tags is kept as the comment before the first move,
+    // and a NUL in it ends the comment the same way.
+    let pgn = "Notes\0more\n[Event \"Test\"]\n\n1. e4 e5 *\n";
+    let games = parse_pgn(pgn).expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("Notes"));
+    assert_eq!(warning_kinds(game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(game), [1]);
+}
+
+#[test]
+fn test_nul_in_text_before_a_game_reports_the_line_with_the_nul() {
+    // Issue #161: the warning names the line the NUL is on, not the
+    // first tag's line, so the damaged input can be found.
+    let pgn = "Notes\0more\nline two\n[Event \"E\"]\n\n1. e4 *\n";
+    let games = parse_pgn(pgn).expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("Notes"));
+    assert_eq!(warning_kinds(game), [PgnWarningKind::NulInComment]);
+    assert_eq!(warning_lines(game), [1]);
+}
+
+#[test]
+fn test_nul_in_text_before_a_game_warns_in_line_order() {
+    // Issue #161: the warning for a NUL in the text before a game is
+    // recorded before the tags are read, so the game's warnings are in
+    // line order: the NUL on line 1, the text that isn't UTF-8 on
+    // line 2, and the rating on line 3.
+    let pgn = b"Notes\0more\n[Event \"\xe9\"]\n[WhiteElo \"99999\"]\n\n1. e4 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::NotUtf8,
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(game), [1, 2, 3]);
+}
+
+#[test]
+fn test_nul_in_a_comment_before_the_first_move_warns_in_line_order_with_a_corrected_fen() {
+    // Issue #161, review on #163: a comment after the tags is read
+    // before the FEN tag is checked, so the warning for its NUL must be
+    // recorded after the FEN warning, in line order: the corrected FEN
+    // on line 2, then the NUL on line 3. The byte-input path is the one
+    // the CLI reads.
+    let pgn = b"[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+        ]
+    );
+    assert_eq!(warning_lines(game), [2, 3]);
+    let start = game.first_move.expect("a first move");
+    assert_eq!(game.moves[start].comment.as_deref(), Some("a"));
+
+    // The same input as text warns in the same order.
+    let game = parse_single_game(
+        "[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n1. Kd1 *\n",
+    )
+    .expect("Failed to parse PGN");
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+        ]
+    );
+    assert_eq!(warning_lines(&game), [2, 3]);
+}
+
+#[test]
+fn test_nul_in_a_comment_between_tags_warns_in_line_order_with_a_corrected_fen() {
+    // Issue #161, review on #163: a comment between the tags is ignored,
+    // but the warning for its NUL is still recorded, before the FEN
+    // warning for the later line, in line order.
+    let pgn = b"[Event \"E\"] {a\0b}\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(game), [1, 2]);
+}
+
+#[test]
+fn test_nul_in_a_comment_warns_in_line_order_with_a_corrected_fen_and_later_tags() {
+    // Review on #163: the FEN tag is checked after the whole header is
+    // read, so its warning must still come before the warnings of the
+    // lines after it: the corrected FEN on line 2, the NUL on line 3, the
+    // rating on line 4, and the text that isn't UTF-8 on line 5.
+    let pgn = b"[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n{a\0b}\n\
+        [WhiteElo \"99999\"]\n[Black \"\xe9\"]\n1. Kd1 *\n";
+    let games: Vec<Game> = PgnParser::from_bytes(pgn)
+        .collect::<Result<_, _>>()
+        .expect("Failed to parse PGN");
+    assert_eq!(games.len(), 1);
+    let game = &games[0];
+    assert_eq!(
+        warning_kinds(game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::NulInComment,
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+            PgnWarningKind::NotUtf8,
+        ]
+    );
+    assert_eq!(warning_lines(game), [2, 3, 4, 5]);
+}
+
+#[test]
+fn test_fen_warning_comes_before_the_warnings_of_later_tags() {
+    // Review on #163: a FEN warning used to follow the warning of a tag
+    // after the FEN tag.
+    let pgn = "[Event \"E\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w K - 0 1\"]\n\
+        [WhiteElo \"99999\"]\n\n1. Kd1 *\n";
+    let game = parse_single_game(pgn).expect("Failed to parse PGN");
+    assert_eq!(
+        warning_kinds(&game),
+        [
+            PgnWarningKind::FenCastlingRights {
+                rights: "K".to_string(),
+            },
+            PgnWarningKind::RatingTooLarge {
+                tag: "WhiteElo".to_string(),
+                rating: "99999".to_string(),
+            },
+        ]
+    );
+    assert_eq!(warning_lines(&game), [2, 3]);
+}
+
+#[test]
 fn test_parse_castling() {
     let pgn = r#"[Event "Test"]
 [Site "?"]
@@ -221,6 +433,10 @@ fn sans(game: &Game) -> Vec<String> {
 
 fn warning_kinds(game: &Game) -> Vec<PgnWarningKind> {
     game.warnings.iter().map(|w| w.kind.clone()).collect()
+}
+
+fn warning_lines(game: &Game) -> Vec<u32> {
+    game.warnings.iter().map(|w| w.line).collect()
 }
 
 fn parse_sans(movetext: &str) -> Vec<String> {

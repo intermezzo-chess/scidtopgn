@@ -18,7 +18,9 @@ use shakmaty::{Bitboard, CastlingSide, Chess, Color, File, Move, Position, Rank,
 
 use crate::common::{GameResult, RatingType};
 use crate::error::{Error, Result};
-use crate::game::{AddedNag, Game, Marker, MoveNode, MAX_NAGS, MAX_TAGS, MAX_TAG_VALUE_LEN};
+use crate::game::{
+    comment_up_to_nul, AddedNag, Game, Marker, MoveNode, MAX_NAGS, MAX_TAGS, MAX_TAG_VALUE_LEN,
+};
 use crate::index::MAX_ELO;
 use crate::mov::GameMove;
 use crate::pgn_input::PgnInput;
@@ -139,6 +141,9 @@ pub enum PgnWarningKind {
         /// The NAG dropped.
         nag: u8,
     },
+    /// A NUL byte in a comment. The comment ends there, as in SCID, and
+    /// the text after it is dropped.
+    NulInComment,
     /// A tag with a new name once the game has tags of [`MAX_TAGS`] names
     /// besides those with fields of their own, the most SCID holds. It is
     /// dropped. A tag with one of those names still replaces its value,
@@ -205,6 +210,10 @@ impl fmt::Display for PgnWarningKind {
                 f,
                 "dropped NAG ${nag} because a move keeps at most {}",
                 MAX_NAGS - 1
+            ),
+            Self::NulInComment => write!(
+                f,
+                "ended a comment at a NUL byte and dropped the text after it"
             ),
         }
     }
@@ -523,8 +532,13 @@ impl<'a> PgnParser<'a> {
     ///
     /// Lines are joined by line breaks, without whitespace at their end or
     /// blank lines around them. Line comments and brace comments are skipped.
-    fn read_pre_game_text(&mut self) -> Option<String> {
+    ///
+    /// The second item is the line of the first NUL in the text, if there
+    /// is one, so a warning can name the line the damaged input is on
+    /// rather than the first tag's line.
+    fn read_pre_game_text(&mut self) -> Option<(String, Option<u32>)> {
         let mut lines: Vec<String> = Vec::new();
+        let mut nul_line = None;
         loop {
             // A whole line, or the rest of one after a result or comment.
             // Recovery from a failed game can stop inside a line's indent.
@@ -558,11 +572,17 @@ impl<'a> PgnParser<'a> {
                     } else {
                         self.pos
                     };
+                    // The line the text is on, before reading to its end
+                    // moves past the line break.
+                    let text_line = self.line;
                     self.skip_to_end_of_line();
                     let line: String = self.input.chars()[from..self.pos].iter().collect();
                     let line = line.trim_start_matches('\u{feff}').trim_end();
                     // A blank line is kept only between lines of text.
                     if !line.is_empty() || !(had_comment || lines.is_empty()) {
+                        if nul_line.is_none() && line.contains('\0') {
+                            nul_line = Some(text_line);
+                        }
                         lines.push(line.to_string());
                     }
                 }
@@ -571,7 +591,7 @@ impl<'a> PgnParser<'a> {
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
-        Some(lines.join("\n"))
+        Some((lines.join("\n"), nul_line))
     }
 
     /// Whether the line starting at the current `[` is a well-formed tag:
@@ -741,7 +761,7 @@ impl<'a> PgnParser<'a> {
         self.start_game();
         let start = self.pos;
         self.game_line = self.line;
-        let result = self.read_game("");
+        let result = self.read_game("", None);
         if let Some(err) = self.take_read_error() {
             return Err(err);
         }
@@ -751,10 +771,14 @@ impl<'a> PgnParser<'a> {
     }
 
     /// Parses a game, with `pre_game_text` as the comment before its first
-    /// move, ahead of any comment after its tags.
-    fn read_game(&mut self, pre_game_text: &str) -> Result<Game> {
+    /// move, ahead of any comment after its tags. `pre_game_nul_line` is
+    /// the line of the first NUL in that text, if there is one.
+    fn read_game(&mut self, pre_game_text: &str, pre_game_nul_line: Option<u32>) -> Result<Game> {
         self.games += 1;
         let mut game = Game::new();
+        if let Some(line) = pre_game_nul_line {
+            self.warn(&mut game, line, PgnWarningKind::NulInComment);
+        }
         let mut fen = None;
         let mut variant = None;
         let mut result_tag = None;
@@ -827,7 +851,10 @@ impl<'a> PgnParser<'a> {
                     // A comment after the tags comes before the first move.
                     // An unterminated one runs to the end of the input, so
                     // there is nothing after it to read.
-                    if let Ok(comment) = self.read_brace_comment() {
+                    if let Ok((comment, nul_line)) = self.read_brace_comment() {
+                        if let Some(line) = nul_line {
+                            self.warn(&mut game, line, PgnWarningKind::NulInComment);
+                        }
                         comments.push(comment);
                     }
                 }
@@ -875,6 +902,13 @@ impl<'a> PgnParser<'a> {
             }
             game.start_position = Some(chess);
         }
+        // The FEN tag is checked after the whole header is read, so its
+        // warnings can follow those of later lines. Putting the header's
+        // warnings in line order keeps them in input order, as
+        // `warn_not_utf8` assumes when it places its own warning among
+        // them. The sort is stable, so warnings on one line keep their
+        // order.
+        game.warnings.sort_by_key(|w| w.line);
 
         let start_idx = game.moves.len();
         let mut start = MoveNode::new();
@@ -1020,7 +1054,10 @@ impl<'a> PgnParser<'a> {
                     });
                 }
                 '{' => {
-                    let comment = self.read_brace_comment()?;
+                    let (comment, nul_line) = self.read_brace_comment()?;
+                    if let Some(line) = nul_line {
+                        self.warn(game, line, PgnWarningKind::NulInComment);
+                    }
                     game.append_comment(&comment);
                 }
                 '$' => {
@@ -1135,18 +1172,28 @@ impl<'a> PgnParser<'a> {
         }
     }
 
-    fn read_brace_comment(&mut self) -> Result<String> {
+    /// Reads a brace comment. The comment ends at a NUL, as in SCID,
+    /// and the text after it is dropped. Returns the comment and the
+    /// line of the first NUL in it, if there is one, so the caller can
+    /// record the warning where it belongs in the game's line order.
+    fn read_brace_comment(&mut self) -> Result<(String, Option<u32>)> {
         if self.peek() != Some('{') {
             return Err(self.error("Expected '{'"));
         }
         self.advance();
 
         let mut comment = String::new();
+        let mut nul_line = None;
         while let Some(c) = self.advance() {
             if c == '}' {
                 // Like SCID, line breaks and indentation in a comment
                 // aren't kept.
-                return Ok(single_space(&comment));
+                return Ok((single_space(comment_up_to_nul(&comment)), nul_line));
+            }
+            if c == '\0' && nul_line.is_none() {
+                // The warning names the line the NUL is on, not the line
+                // the comment ends on, so the damaged input can be found.
+                nul_line = Some(self.line);
             }
             comment.push(c);
         }
@@ -1207,11 +1254,11 @@ impl PgnParser<'_> {
     /// error reading the input.
     fn next_game(&mut self) -> Option<Result<Game>> {
         let start = self.pos;
-        let text = self.read_pre_game_text()?;
+        let (text, nul_line) = self.read_pre_game_text()?;
 
         let line = self.line;
         self.game_line = line;
-        match self.read_game(&text) {
+        match self.read_game(&text, nul_line) {
             Ok(mut game) => {
                 self.warn_not_utf8(&mut game, start);
                 Some(Ok(game))
