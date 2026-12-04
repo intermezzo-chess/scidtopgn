@@ -75,7 +75,7 @@ These files are LibDoc's, copied unchanged unless listed below: `.eleventy.js`, 
 
 ### Added for scidtopgn
 
-- `_includes/scidtopgn_page.liquid`: LibDoc's page layout with a note on what the site documents and the commit it was built from.
+- `_includes/scidtopgn_page.liquid`: LibDoc's page layout with a note on what the site documents and the commit it was built from, and the system's monospace font for code blocks, because LibDoc's font has no box-drawing characters and joins hyphens.
 - `_data/scidtopgn.js`: the repository and the commit for that note.
 - `<section>/<section>.11tydata.json`: each section's layout, Markdown-only reading, and dates.
 - `assets/scidtopgn.png`, `assets/scidtopgn.gif`, and `favicon.png`: copies of the repository's `assets/`, because Eleventy copies only files below this directory, and its image plugin would otherwise download them at each build.
