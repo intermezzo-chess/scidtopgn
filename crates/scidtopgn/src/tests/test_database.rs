@@ -1720,10 +1720,25 @@ fn test_pgn_tag_value_longer_than_255_bytes_is_dropped_on_import() {
 
 #[test]
 fn test_tag_values_up_to_255_bytes_round_trip() {
-    // 85 three-byte characters are 255 bytes.
-    for value in ["a".repeat(255), "€".repeat(85)] {
+    // 127 two-byte characters are 254 bytes, and 85 three-byte ones 255.
+    // SCID vs. PC 4.26 misreads a value of 255 bytes, but SCID writes it,
+    // so it is stored, without an error (#150).
+    for value in [
+        "a".repeat(254),
+        "é".repeat(127),
+        "a".repeat(255),
+        "€".repeat(85),
+    ] {
         for name in ["Annotator", "Note"] {
             let game = scid_round_trip(&game_with_tag(name, &value));
+            assert_eq!(tags(&game), [(name.to_string(), value.clone())]);
+
+            let temp = tempfile::TempDir::new().unwrap();
+            let path = five_with_deleted(temp.path(), &[]);
+            let mut db = Database::open(&path).unwrap();
+            db.update_game(0, &game_with_tag(name, &value)).unwrap();
+            db.close().unwrap();
+            let game = Database::open(&path).unwrap().get_game(0).unwrap();
             assert_eq!(tags(&game), [(name.to_string(), value.clone())]);
         }
     }
@@ -1731,10 +1746,11 @@ fn test_tag_values_up_to_255_bytes_round_trip() {
 
 #[test]
 fn test_add_game_rejects_a_tag_value_longer_than_255_bytes() {
-    // 86 three-byte characters are 258 bytes.
+    // 128 two-byte characters are 256 bytes, and 86 three-byte ones 258.
     for (name, value) in [
         ("Annotator", "a".repeat(256)),
         ("Note", "a".repeat(300)),
+        ("Note", "é".repeat(128)),
         ("Note", "€".repeat(86)),
     ] {
         let temp = tempfile::TempDir::new().unwrap();
@@ -1771,14 +1787,17 @@ fn test_update_game_with_a_tag_value_too_long_changes_nothing() {
     let mut db = Database::open(&path).unwrap();
     let entry = entry_bytes(&db, 0);
     let names = all_names(&db);
-    let mut game = game_with_tag("Annotator", &"a".repeat(256));
-    game.white = "A new player".to_string();
-    assert!(matches!(
-        db.update_game(0, &game),
-        Err(Error::TagTooLong { length: 256, .. })
-    ));
-    assert_eq!(entry_bytes(&db, 0), entry);
-    assert_eq!(all_names(&db), names);
+    // 128 two-byte characters are 256 bytes.
+    for value in ["a".repeat(256), "é".repeat(128)] {
+        let mut game = game_with_tag("Annotator", &value);
+        game.white = "A new player".to_string();
+        assert!(matches!(
+            db.update_game(0, &game),
+            Err(Error::TagTooLong { length: 256, .. })
+        ));
+        assert_eq!(entry_bytes(&db, 0), entry);
+        assert_eq!(all_names(&db), names);
+    }
     db.close().unwrap();
 
     assert_eq!(database_bytes(&path), before);

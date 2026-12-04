@@ -458,6 +458,12 @@ impl Database {
     /// than 255 bytes is cut to 255. Unlike SCID, a cut that would split a
     /// character ends before it.
     ///
+    /// A tag value of exactly 255 bytes is stored, as SCID stores it, and
+    /// without a warning, but SCID vs. PC 4.26 overruns a buffer when it
+    /// reads such a value back, and can lose the tag's name. PGN import
+    /// warns about such a value with
+    /// [`PgnWarningKind::TagValueScidMisreads`](crate::PgnWarningKind::TagValueScidMisreads).
+    ///
     /// # Errors
     ///
     /// Returns [`Error::GameTooLarge`] if the game's record is longer than
@@ -625,6 +631,9 @@ impl Database {
     ///
     /// The old record isn't read, so a game that can't be read can still be
     /// replaced.
+    ///
+    /// As in [`add_game`](Self::add_game), a tag value of exactly 255 bytes
+    /// is stored without a warning, though SCID vs. PC 4.26 can misread it.
     ///
     /// Writing the change deletes SCID's tree cache file (`.stc`), as SCID
     /// does when it saves a game. The number of games stays the same, so SCID
