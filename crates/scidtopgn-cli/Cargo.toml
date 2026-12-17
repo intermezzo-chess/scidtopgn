@@ -18,10 +18,15 @@ path = "src/main.rs"
 scidtopgn = { path = "../scidtopgn", version = "0.2.0" }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive"] }
+indicatif = { version = "0.18.6", default-features = false, features = ["unicode-width"] }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+indicatif = { version = "0.18.6", default-features = false, features = ["in_memory"] }
 tempfile = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rustix = { version = "1", features = ["event", "pty", "termios"] }
 
 [target."cfg(not(unix))".dependencies]
 same-file = "1"
