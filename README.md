@@ -62,7 +62,7 @@ Export skips games that SCID has logically deleted. `--count` counts every store
 | `--count` | - | No | - | Print the number of stored games, including logically deleted games, and exit. With [search options](#search-games-by-their-header), the number of games that match |
 | `--games` | - | No | all | Export only these games, such as `10-20` or `1-5,8`. With search options, a game must also match them. Can't be combined with `--count` |
 | `--overwrite` | - | No | - | Overwrite the output file if it already exists |
-| `--verbose` | `-v` | No | - | Show progress at each 10% of the PGN file read, or, from stdin, the number of games read once a second, and a summary |
+| `--verbose` | `-v` | No | - | Show progress and a summary. See [Progress](#progress) |
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors. Can be combined with `--verbose` only together with `--log` |
 | `--log` | - | No | - | Also append warnings and errors to this file, and with `--verbose` progress and a summary. See [Log file](#log-file) |
 
@@ -126,7 +126,7 @@ Import reads the same PGN notation as SCID, such as `0-0`, `ed` for `exd5`, `e2-
 | `--output` | `-o` | Yes | - | Output database path (without file extension) |
 | `--overwrite` | - | No | - | Overwrite existing database instead of appending. The new files keep the old files' permissions, so a read-only file is replaced by a read-only one. Also removes its SCID tree cache (`.stc`), which would be out of date |
 | `--on-error` | - | No | `skip` | Error handling strategy: `skip` or `abort` |
-| `--verbose` | `-v` | No | - | Show progress at each 10% of the PGN file read, or, from stdin, the number of games read once a second, and a summary |
+| `--verbose` | `-v` | No | - | Show progress and a summary. See [Progress](#progress) |
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors or skipped games. Can be combined with `--verbose` only together with `--log` |
 | `--log` | - | No | - | Also append warnings and errors to this file, and with `--verbose` progress and a summary. See [Log file](#log-file) |
 
@@ -206,7 +206,7 @@ The sources aren't changed, and can be read-only. If the output database exists,
 | `databases` | - | Yes | - | One or more source database paths (without file extension) |
 | `--output` | `-o` | Yes | - | Output database path (without file extension) |
 | `--overwrite` | - | No | - | Replace the output database if it exists |
-| `--verbose` | `-v` | No | - | Show progress at each 10% of each source's games |
+| `--verbose` | `-v` | No | - | Show progress for each source. See [Progress](#progress) |
 | `--quiet` | `-q` | No | - | Write nothing to stderr, not even errors or the summary. Can be combined with `--verbose` only together with `--log` |
 | `--log` | - | No | - | Also append warnings, errors, and the summary to this file, and with `--verbose` progress. See [Log file](#log-file) |
 
@@ -215,6 +215,12 @@ The sources aren't changed, and can be read-only. If the output database exists,
 The C++ reference converter stores the player, event, site, and round names of a Latin-1 or Windows-1252 PGN file as they are, and other programs may too, so a name file can hold names that aren't valid UTF-8. Export, append, `info`, `validate`, and `merge` read the bytes of such a name that aren't valid UTF-8 as Windows-1252, as import reads PGN, and print a warning for each name, such as `read player name "Müller, Hans" that isn't UTF-8 as Windows-1252`.
 
 **Appending to such a database rewrites its names as UTF-8**, as scidtopgn stores the names of PGN it imports. If a name was stored both ways, for example `Müller, Hans` once as Latin-1 and once as UTF-8, the two become one name, and the names get new IDs, because SCID can't open a name file that holds the same name twice. Every game keeps its names. Export, `info`, and `validate` don't change the database, and `merge` doesn't change its sources.
+
+### Progress
+
+With `--verbose`, export, import, and merge update a single progress line when stderr is an interactive terminal. The display shows the percentage and number of games processed. Import percentages measure bytes read, and reach 100% only after parsing finishes; when importing from stdin, only the game count is shown. Warnings and errors appear above the display and remain visible when it clears.
+
+When stderr is redirected or the terminal does not support the display, progress stays line-based: each 10% of the games for export and merge, each 10% of the file for import, or once a second for stdin. `--log` always keeps these line-based messages, without terminal control sequences. `--quiet` suppresses the display as well as other stderr messages.
 
 ### Quiet mode
 
@@ -228,7 +234,7 @@ With `--log <path>`, a command also writes its messages to a file, so a run keep
 scidtopgn import games.pgn -o mydb --quiet --log import.log
 ```
 
-The log gets the messages stderr gets without `--quiet`: warnings and errors, and with `--verbose` progress and a summary too. `--verbose` chooses the messages, and `--quiet` and `--log` choose where they go. `--quiet` and `--verbose` together need `--log`, which then gets the progress while the terminal stays silent.
+The log gets warnings and errors, and with `--verbose` line-based progress and a summary too. `--verbose` chooses the messages, and `--quiet` and `--log` choose where they go. `--quiet` and `--verbose` together need `--log`, which then gets the progress while the terminal stays silent.
 
 The file is created if missing, and each run appends to it. A run starts with a line giving the version and the arguments, so runs in one log can be told apart. Each message is one line starting with its level, without a timestamp:
 

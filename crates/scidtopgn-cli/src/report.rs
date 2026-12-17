@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 /// Which messages a command reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub struct Reporter {
     verbosity: Verbosity,
     quiet: bool,
     log: Option<Log>,
+    progress: RefCell<Option<TerminalProgress>>,
 }
 
 impl Reporter {
@@ -43,6 +45,7 @@ impl Reporter {
             verbosity,
             quiet,
             log,
+            progress: RefCell::new(None),
         }
     }
 
@@ -57,18 +60,14 @@ impl Reporter {
 
     /// Writes an error with its causes.
     pub fn error(&self, err: &anyhow::Error) {
-        if !self.quiet {
-            // The same report as returning the error from `main`.
-            eprintln!("Error: {err:?}");
-        }
+        // The same report as returning the error from `main`.
+        self.stderr_line(format_args!("Error: {err:?}"));
         self.log_line("error", format_args!("{err:#}"));
     }
 
     /// Writes a warning.
     pub fn warn(&self, message: fmt::Arguments) {
-        if !self.quiet {
-            eprintln!("Warning: {message}");
-        }
+        self.stderr_line(format_args!("Warning: {message}"));
         self.log_line("warning", message);
     }
 
@@ -81,10 +80,59 @@ impl Reporter {
 
     /// Writes a message that isn't a warning, verbose or not.
     pub fn notice(&self, message: fmt::Arguments) {
-        if !self.quiet {
+        self.stderr_line(message);
+        self.log_line("info", message);
+    }
+
+    fn stderr_line(&self, message: fmt::Arguments) {
+        if self.quiet {
+            return;
+        }
+        if let Some(progress) = self.progress.borrow().as_ref() {
+            progress.bar.println(message.to_string());
+        } else {
             eprintln!("{message}");
         }
-        self.log_line("info", message);
+    }
+
+    /// Keeps other terminal output from overwriting the progress display.
+    pub fn suspend<T>(&self, write: impl FnOnce() -> T) -> T {
+        if let Some(progress) = self.progress.borrow().as_ref() {
+            progress.bar.suspend(write)
+        } else {
+            write()
+        }
+    }
+
+    fn start_progress(&self) {
+        if self.quiet || self.verbosity != Verbosity::Verbose {
+            return;
+        }
+        let target = ProgressDrawTarget::stderr();
+        if !target.is_hidden() {
+            *self.progress.borrow_mut() = Some(TerminalProgress::new(target));
+        }
+    }
+
+    fn finish_progress(&self) {
+        if let Some(progress) = self.progress.borrow_mut().take() {
+            progress.bar.finish_and_clear();
+        }
+    }
+
+    /// Durable progress retains its original text and cadence in both sinks.
+    fn progress_line(&self, message: fmt::Arguments) {
+        if self.progress.borrow().is_none() {
+            self.info(message);
+        } else {
+            self.log_line("info", message);
+        }
+    }
+
+    fn draw_progress(&self, message: fmt::Arguments, complete: bool) {
+        if let Some(progress) = self.progress.borrow_mut().as_mut() {
+            progress.draw_at(message, complete, Instant::now());
+        }
     }
 
     /// Whether writing to the log failed, so that it is missing messages.
@@ -106,10 +154,43 @@ impl Reporter {
         let line = format!("{level}: {message}\n");
         if let Err(err) = (&log.file).write_all(line.as_bytes()) {
             log.failed.set(true);
-            if !self.quiet {
-                eprintln!("Error: Failed to write log '{}': {err}", log.path.display());
-            }
+            self.stderr_line(format_args!(
+                "Error: Failed to write log '{}': {err}",
+                log.path.display()
+            ));
         }
+    }
+}
+
+struct TerminalProgress {
+    bar: ProgressBar,
+    last_draw: Option<Instant>,
+}
+
+impl TerminalProgress {
+    fn new(target: ProgressDrawTarget) -> Self {
+        let style =
+            ProgressStyle::with_template("{wide_msg}").expect("the progress template is valid");
+        Self {
+            bar: ProgressBar::with_draw_target(None, target).with_style(style),
+            last_draw: None,
+        }
+    }
+
+    fn draw_at(&mut self, message: fmt::Arguments, complete: bool, now: Instant) {
+        // Avoid formatting and locking the renderer for every game.
+        if !complete
+            && self
+                .last_draw
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
+        {
+            return;
+        }
+        self.bar.set_message(message.to_string());
+        if complete {
+            self.bar.force_draw();
+        }
+        self.last_draw = Some(now);
     }
 }
 
@@ -203,6 +284,7 @@ pub struct Progress<'a> {
 
 impl<'a> Progress<'a> {
     pub fn new(reporter: &'a Reporter, total: u64) -> Self {
+        reporter.start_progress();
         Self {
             reporter,
             total,
@@ -221,13 +303,28 @@ impl<'a> Progress<'a> {
         let tenths = self.done * 10 / self.total;
         while self.tenths < tenths {
             self.tenths += 1;
-            self.reporter.info(format_args!(
+            self.reporter.progress_line(format_args!(
                 "Processed {}% ({}/{} games)",
                 self.tenths * 10,
                 self.done,
                 self.total
             ));
         }
+        self.reporter.draw_progress(
+            format_args!(
+                "Processed {}% ({}/{} games)",
+                self.done * 100 / self.total,
+                self.done,
+                self.total
+            ),
+            self.done == self.total,
+        );
+    }
+}
+
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        self.reporter.finish_progress();
     }
 }
 
@@ -255,6 +352,7 @@ impl<'a> ReadProgress<'a> {
     /// Reports progress through `size` bytes, if known, given the count of
     /// bytes read so far, such as a [`CountingReader`] keeps.
     pub fn new(reporter: &'a Reporter, size: Option<u64>, read: Arc<AtomicU64>) -> Self {
+        reporter.start_progress();
         let by = match size {
             Some(size) => ProgressBy::Size {
                 size,
@@ -290,16 +388,39 @@ impl<'a> ReadProgress<'a> {
                 if now.duration_since(*last) >= Duration::from_secs(1) {
                     *last = now;
                     self.reporter
-                        .info(format_args!("Processed {} games", self.games));
+                        .progress_line(format_args!("Processed {} games", self.games));
                 }
             }
         }
+        self.draw(false);
     }
 
     /// Reports the tenths not yet reported, once the input is read.
     pub fn finish(&mut self) {
         if matches!(self.by, ProgressBy::Size { size, .. } if size > 0) {
             self.report_tenths(10);
+        }
+        self.draw(true);
+        self.reporter.finish_progress();
+    }
+
+    fn draw(&self, complete: bool) {
+        match &self.by {
+            ProgressBy::Size { size, read, .. } if *size > 0 => {
+                let percent = if complete {
+                    100
+                } else {
+                    (read.load(Ordering::Relaxed).saturating_mul(100) / size).min(99)
+                };
+                self.reporter.draw_progress(
+                    format_args!("Processed {percent}% ({} games)", self.games),
+                    complete,
+                );
+            }
+            ProgressBy::Time { .. } if self.games > 0 => self
+                .reporter
+                .draw_progress(format_args!("Processed {} games", self.games), complete),
+            _ => {}
         }
     }
 
@@ -310,12 +431,18 @@ impl<'a> ReadProgress<'a> {
         };
         while *tenths < upto {
             *tenths += 1;
-            self.reporter.info(format_args!(
+            self.reporter.progress_line(format_args!(
                 "Processed {}% ({} games)",
                 *tenths * 10,
                 self.games
             ));
         }
+    }
+}
+
+impl Drop for ReadProgress<'_> {
+    fn drop(&mut self) {
+        self.reporter.finish_progress();
     }
 }
 
@@ -344,7 +471,159 @@ impl<R: Read> Read for CountingReader<R> {
 mod tests {
     use super::*;
 
+    use indicatif::{InMemoryTerm, TermLike};
     use tempfile::TempDir;
+
+    fn terminal(reporter: &Reporter, width: u16) -> InMemoryTerm {
+        let term = InMemoryTerm::new(20, width);
+        *reporter.progress.borrow_mut() = Some(TerminalProgress::new(
+            ProgressDrawTarget::term_like(Box::new(term.clone())),
+        ));
+        term
+    }
+
+    #[test]
+    fn terminal_replaces_progress_and_throttles_intermediate_updates() {
+        let term = InMemoryTerm::new(5, 80);
+        let mut progress =
+            TerminalProgress::new(ProgressDrawTarget::term_like(Box::new(term.clone())));
+        let start = Instant::now();
+        progress.draw_at(format_args!("Processed 10% (100/1000 games)"), false, start);
+        assert_eq!(term.contents(), "Processed 10% (100/1000 games)");
+        progress.draw_at(
+            format_args!("Processed 20% (200/1000 games)"),
+            false,
+            start + Duration::from_millis(99),
+        );
+        assert_eq!(term.contents(), "Processed 10% (100/1000 games)");
+        progress.draw_at(
+            format_args!("Processed 30% (300/1000 games)"),
+            false,
+            start + Duration::from_millis(100),
+        );
+        assert_eq!(term.contents(), "Processed 30% (300/1000 games)");
+        progress.draw_at(
+            format_args!("Processed 100% (1000/1000 games)"),
+            true,
+            start + Duration::from_millis(101),
+        );
+        assert_eq!(term.contents(), "Processed 100% (1000/1000 games)");
+    }
+
+    #[test]
+    fn terminal_truncates_to_its_width_and_clears_a_longer_previous_message() {
+        let reporter = Reporter::new(Verbosity::Verbose, false, None);
+        let term = terminal(&reporter, 20);
+        reporter.draw_progress(format_args!("Processed 10% (100/1000 games)"), true);
+        assert_eq!(term.contents(), "Processed 10% (100/1");
+        reporter.draw_progress(format_args!("Processed 1 game"), true);
+        assert_eq!(term.contents(), "Processed 1 game");
+        reporter.finish_progress();
+        assert_eq!(term.contents(), "");
+    }
+
+    #[test]
+    fn terminal_keeps_diagnostics_and_other_output_above_progress() {
+        let reporter = Reporter::new(Verbosity::Verbose, false, None);
+        let mut progress = Progress::new(&reporter, 10);
+        let term = terminal(&reporter, 80);
+        progress.advance();
+        reporter.warn(format_args!("skipped game"));
+        reporter.notice(format_args!("next source"));
+        reporter.error(&anyhow::anyhow!("bad input"));
+        reporter.suspend(|| term.write_line("PGN output").unwrap());
+        assert_eq!(term.contents(), "Warning: skipped game\nnext source\nError: bad input\nPGN output\nProcessed 10% (1/10 games)");
+        drop(progress);
+        assert_eq!(
+            term.contents(),
+            "Warning: skipped game\nnext source\nError: bad input\nPGN output"
+        );
+    }
+
+    #[test]
+    fn terminal_keeps_log_progress_line_based_and_clears_between_sources() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("run.log");
+        let reporter = Reporter::new(
+            Verbosity::Verbose,
+            false,
+            Some(Log::open(&path, &[]).unwrap()),
+        );
+        for total in [2, 1] {
+            let mut progress = Progress::new(&reporter, total);
+            let term = terminal(&reporter, 80);
+            for _ in 0..total {
+                progress.advance();
+            }
+            assert_eq!(
+                term.contents(),
+                format!("Processed 100% ({total}/{total} games)")
+            );
+            drop(progress);
+            assert_eq!(term.contents(), "");
+        }
+        let expected: String = [2, 1]
+            .into_iter()
+            .flat_map(|total| {
+                (1..=10).map(move |tenth| {
+                    format!(
+                        "info: Processed {}% ({}/{total} games)\n",
+                        tenth * 10,
+                        if total == 2 && tenth <= 5 { 1 } else { total }
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn terminal_import_waits_for_parsing_before_completion_and_clears_on_abort() {
+        let reporter = Reporter::new(Verbosity::Verbose, false, None);
+        let mut progress = ReadProgress::new(&reporter, Some(100), Arc::new(AtomicU64::new(100)));
+        let term = terminal(&reporter, 80);
+        progress.advance();
+        assert_eq!(term.contents(), "Processed 99% (1 games)");
+        progress.finish();
+        assert_eq!(term.contents(), "");
+        drop(progress);
+
+        let mut progress = ReadProgress::new(&reporter, None, Arc::default());
+        let term = terminal(&reporter, 80);
+        progress.advance();
+        assert_eq!(term.contents(), "Processed 1 games");
+        drop(progress);
+        assert_eq!(term.contents(), "");
+    }
+
+    #[test]
+    fn terminal_preserves_log_failure_diagnostic() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("run.log");
+        std::fs::write(&path, "kept\n").unwrap();
+        let reporter = Reporter::new(
+            Verbosity::Verbose,
+            false,
+            Some(Log {
+                file: File::open(&path).unwrap(),
+                path,
+                failed: Cell::new(false),
+            }),
+        );
+        let mut progress = Progress::new(&reporter, 100);
+        let term = terminal(&reporter, 240);
+        progress.advance();
+        reporter.warn(format_args!("skipped game"));
+        let screen = term.contents();
+        assert!(
+            screen.starts_with("Warning: skipped game\nError: Failed to write log '"),
+            "{screen}"
+        );
+        assert!(screen.ends_with("\nProcessed 1% (1/100 games)"), "{screen}");
+        assert!(reporter.log_failed());
+        drop(progress);
+        assert!(!term.contents().contains("Processed"));
+    }
 
     #[test]
     fn writes_each_message_on_one_line_with_its_level() {

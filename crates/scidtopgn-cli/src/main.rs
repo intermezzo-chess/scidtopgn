@@ -4,7 +4,7 @@ mod search;
 mod selection;
 
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
@@ -150,12 +150,20 @@ fn export_command(args: &ExportArgs, reporter: &Reporter) -> Result<()> {
         (None, None) => (total, Box::new(0..total)),
     };
 
-    let mut writer: Box<dyn Write> = match &args.output {
+    let (mut writer, terminal_output): (Box<dyn Write>, bool) = match &args.output {
         Some(path) => {
             let file = File::create(path)?;
-            Box::new(BufWriter::new(file))
+            if file.is_terminal() {
+                (Box::new(file), true)
+            } else {
+                (Box::new(BufWriter::new(file)), false)
+            }
         }
-        None => Box::new(std::io::stdout()),
+        None => {
+            let stdout = std::io::stdout();
+            let terminal = stdout.is_terminal();
+            (Box::new(stdout), terminal)
+        }
     };
 
     let mut progress = Progress::new(reporter, selected.into());
@@ -165,12 +173,17 @@ fn export_command(args: &ExportArgs, reporter: &Reporter) -> Result<()> {
         if db.get_entry(i).is_some_and(|e| !e.get_delete_flag()) {
             let game = db.get_game(i)?;
             let pgn = game.to_pgn();
-            writeln!(writer, "{}", pgn)?;
+            if terminal_output {
+                reporter.suspend(|| writeln!(writer, "{}", pgn))?;
+            } else {
+                writeln!(writer, "{}", pgn)?;
+            }
             exported += 1;
         }
         progress.advance();
     }
     writer.flush()?;
+    drop(progress);
 
     reporter.info(format_args!("Done. {} games exported.", exported));
 

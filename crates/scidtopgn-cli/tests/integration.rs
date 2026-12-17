@@ -1475,6 +1475,27 @@ fn test_cli_missing_inputs() {
 }
 
 #[test]
+fn test_cli_redirected_progress_matches_piped_progress() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("stderr.txt");
+    let piped = cli()
+        .args(["tests/data/five", "--verbose"])
+        .output()
+        .unwrap();
+    let redirected = cli()
+        .args(["tests/data/five", "--verbose"])
+        .stderr(std::fs::File::create(&path).unwrap())
+        .output()
+        .unwrap();
+    assert!(piped.status.success());
+    assert!(redirected.status.success());
+    assert_eq!(redirected.stdout, piped.stdout);
+    assert_eq!(std::fs::read(path).unwrap(), piped.stderr);
+    assert!(!piped.stderr.contains(&b'\r'));
+    assert!(!piped.stderr.contains(&b'\x1b'));
+}
+
+#[test]
 fn test_cli_verbose_progress() {
     let temp = TempDir::new().expect("Failed to create temp dir");
     // Over 64 KB, so that the file is read in more than one block.
